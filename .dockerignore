@@ -1,0 +1,27 @@
+# Only the framework goes into the image. Your automations (services/)
+# are mounted; secrets and settings never go in an image.
+.git
+.gitignore
+.dockerignore
+.claude
+.tools
+.run
+node_modules
+**/node_modules
+services
+secrets
+credentials
+settings*.json
+*.local.json
+.env
+.env.*
+broker
+bench
+sim
+docs
+deploy
+**/.*.ts
+Dockerfile
+docker-compose*.yml
+*.md
+poc.sh

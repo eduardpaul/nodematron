@@ -1,0 +1,10 @@
+// Your services' own TypeScript program: `npx tsc -p services` (in the container: `check`), and
+// what your editor uses for these files. It has the generated types of your services only
+// (services.d.ts).
+{
+  "extends": "../tsconfig.json",
+  // imports the way Bun and Node run them: an npm package in CommonJS whose types say
+  // `export default` (modbus-serial, many others) types as it runs
+  "compilerOptions": { "module": "preserve", "moduleResolution": "bundler" },
+  "include": ["."]
+}

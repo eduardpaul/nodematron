@@ -1,0 +1,5 @@
+# packages are installed per machine (bun install), not committed
+node_modules/
+# the runtime's and the studio's scratch copies while they load or check a file
+.*.ts
+.*.js

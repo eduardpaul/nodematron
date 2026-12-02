@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Studio</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="app/app.css">
+<link rel="stylesheet" href="vs/editor/editor.main.css">
+</head>
+<body>
+<header id="top">
+  <span class="brand">Studio</span>
+  <span id="where" class="muted"></span>
+  <span id="conn" class="dot" title="live connection"></span>
+  <span class="grow"></span>
+  <span id="save-state" class="muted"></span>
+  <button id="btn-save" title="Save (Ctrl+S)" disabled>Save</button>
+  <button id="btn-new" title="New service">+ New</button>
+</header>
+<main id="layout">
+  <aside id="left">
+    <input id="search" type="search" placeholder="Search services…" autocomplete="off">
+    <div id="list"></div>
+  </aside>
+  <section id="center">
+    <div id="tabbar"><span id="file-name" class="muted">Pick a service</span><span id="file-meta" class="muted"></span></div>
+    <div id="banner" hidden></div>
+    <div id="editor"><div id="editor-empty" class="empty">Loading the editor…</div></div>
+    <div id="problems"></div>
+  </section>
+  <aside id="right">
+    <nav id="tabs">
+      <button data-tab="live" class="on">Live</button>
+      <button data-tab="graph">Map</button>
+      <button data-tab="logs">Log</button>
+    </nav>
+    <div id="pane-live" class="pane"></div>
+    <div id="pane-graph" class="pane" hidden></div>
+    <div id="pane-logs" class="pane" hidden></div>
+  </aside>
+</main>
+<dialog id="dlg-new">
+  <form method="dialog" id="form-new">
+    <h3>New service</h3>
+    <label>Id <input name="id" required pattern="[a-z0-9][a-z0-9-]*" placeholder="garden-light"></label>
+    <label>Title <input name="title" placeholder="Garden light"></label>
+    <div class="row"><label><input type="radio" name="template" value="automation" checked> Empty automation</label>
+      <label><input type="radio" name="template" value="rule"> From a rule</label></div>
+    <fieldset id="rule" disabled>
+      <legend>When</legend>
+      <div class="row"><select name="whenKind"><option value="event">an event</option><option value="state">a state field becomes</option><option value="mqtt">an MQTT topic</option><option value="every">every N seconds</option></select>
+        <input name="whenA" placeholder="doorbell/press" list="dl-events"><input name="whenB" placeholder="field"><input name="whenC" placeholder="value (JSON)"></div>
+      <legend>Only if (optional)</legend>
+      <div class="row"><input name="onlyService" placeholder="sun" list="dl-services"><input name="onlyField" placeholder="dark"><input name="onlyIs" placeholder="true"></div>
+      <legend>Then</legend>
+      <div class="row"><input name="thenCall" placeholder="device/luz-jardin.set" list="dl-commands"><input name="thenArgs" placeholder='{"state":"ON"}'></div>
+      <div class="row"><input name="notify" placeholder="or a message to the house"></div>
+      <legend>After (optional)</legend>
+      <div class="row"><input name="afterSeconds" type="number" min="1" placeholder="seconds"><input name="afterCall" placeholder="device/luz-jardin.set" list="dl-commands"><input name="afterArgs" placeholder='{"state":"OFF"}'></div>
+    </fieldset>
+    <p id="new-error" class="error"></p>
+    <div class="row end"><button value="cancel" formnovalidate>Cancel</button><button id="btn-create" value="ok">Create</button></div>
+  </form>
+  <datalist id="dl-services"></datalist><datalist id="dl-events"></datalist><datalist id="dl-commands"></datalist>
+</dialog>
+<script src="vs/loader.js"></script>
+<script type="module" src="app/app.js"></script>
+</body>
+</html>

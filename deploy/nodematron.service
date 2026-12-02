@@ -1,0 +1,45 @@
+# systemd unit for the runtime: restarts it whatever happens, after the network and the clock.
+# (Without systemd: the Docker image, see docker-compose.example.yml and docs/getting-started.md.)
+# Set User= to the account that runs it, the two paths to where the repo is cloned and the services
+# directory it runs (services: yours, or a link to them), then:
+#   sudo cp deploy/nodematron.service /etc/systemd/system/ && sudo systemctl daemon-reload
+#   sudo systemctl enable --now nodematron      journalctl -u nodematron -f
+# Secrets: put each in /etc/nodematron/credentials/<NAME> (root-only), listed in LoadCredential;
+# services read them with ctx.secret("NAME") (runtime/secrets.ts).
+# The house's configuration (the TV's address, chat ids, URLs...) is not here: it is each
+# service's settings, set in the app (studio, the owner's chat, `ctl call <service> settings`).
+# Only the process's own settings are environment variables.
+[Unit]
+Description=Nodematron: home automations as services on MQTT
+Wants=network-online.target time-sync.target
+After=network-online.target time-sync.target docker.service
+
+[Service]
+Type=simple
+User=nodematron
+WorkingDirectory=/opt/nodematron
+ExecStart=/opt/nodematron/.tools/bun runtime/main.ts services
+Environment=BROKER=mqtt://127.0.0.1:18830
+Environment=ROOT=home
+Environment=RUNTIME_ID=main
+Environment=TYPES_OUT=services/services.d.ts
+Environment=LOG_TIME=0
+Environment=HTTP_PORT=8780
+Environment=HTTP_HOST=127.0.0.1
+# Shadow the house without acting on it (MQTT outside ROOT and HTTP POSTs are only logged):
+Environment=DRY_RUN=1
+# LoadCredential=TELEGRAM_TOKEN:/etc/nodematron/credentials/TELEGRAM_TOKEN
+# A broker that asks for a login: the user here, the password as the credential BROKER_PASSWORD
+# (not in BROKER's URL: it would show in ps)
+# Environment=BROKER_USERNAME=nodematron
+# LoadCredential=BROKER_PASSWORD:/etc/nodematron/credentials/BROKER_PASSWORD
+Restart=always
+RestartSec=2
+# a stuck shutdown must not block a restart
+TimeoutStopSec=10
+# the runtime needs little; cap it so a leak cannot take the Pi down
+MemoryMax=300M
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

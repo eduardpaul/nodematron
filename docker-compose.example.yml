@@ -1,0 +1,58 @@
+# An example: the runtime with your automations, and an MQTT 5 broker (mosquitto 2).
+# Every value here is an example: set your own zone, ports and broker.
+#
+#   cp -r starter services                 # your automations (or: docker compose run --rm nodematron init)
+#   mkdir -p secrets && head -c 24 /dev/urandom | base64 > secrets/STUDIO_TOKEN && chmod 600 secrets/*
+#   docker compose -f docker-compose.example.yml up -d --build
+#   open http://127.0.0.1:8080/studio/?token=$(cat secrets/STUDIO_TOKEN)
+#
+# Copy it to docker-compose.yml (or compose.yml) to make it yours: then `docker compose up -d`.
+# More in docs/getting-started.md.
+name: nodematron
+
+services:
+  nodematron:
+    build: .
+    image: nodematron:dev
+    restart: unless-stopped
+    # a stop (SIGTERM) waits for each service's cleanups and writes its state: give it time
+    # before Docker's SIGKILL (the default is 10 s)
+    stop_grace_period: 30s
+    depends_on: [mosquitto]
+    environment:
+      BROKER: mqtt://mosquitto:1883
+      # a broker that asks for a login: the user here, the password in the secret file
+      # ./secrets/BROKER_PASSWORD (not in BROKER's URL: it would show in ps and in compose config)
+      # BROKER_USERNAME: nodematron
+      ROOT: home                  # the MQTT root: home/<service>/state, cmd, event…
+      RUNTIME_ID: main
+      TZ: ${TZ:-UTC}              # schedules run in local time: your zone, e.g. Europe/Berlin
+      WATCH: "1"                  # hot reload: a saved file in ./services restarts its service
+      DRY_RUN: ${DRY_RUN:-0}      # 1: computes everything, sends nothing outside ROOT (MQTT and HTTP POSTs are logged)
+      # LOG_LEVEL: debug
+      # SETTINGS_FILE: /app/services/settings.json   # first values for settings nobody has set yet
+    volumes:
+      # your automations: read-write (the studio saves there; the runtime writes services.d.ts and,
+      # at start, installs the packages of its package.json)
+      - ./services:/app/services
+      # secrets, one file each: ./secrets/TELEGRAM_TOKEN is ctx.secret("TELEGRAM_TOKEN"); readable by uid 1000
+      - ./secrets:/run/secrets:ro
+    # The container runs as uid 1000 (bun). If ./services belongs to another uid, run as that one:
+    # user: "1001:1001"
+    ports:
+      # the studio and the services' HTTP routes; only on this machine (the studio needs STUDIO_TOKEN)
+      - "127.0.0.1:${STUDIO_PORT:-8080}:8780"
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    restart: unless-stopped
+    volumes:
+      - ./docker/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      # the retained messages: every service's state, store and durable timers. Back this up.
+      - mosquitto-data:/mosquitto/data
+    # Only if something outside Docker talks MQTT to it (Zigbee2MQTT, a phone…); add users first:
+    # ports:
+    #   - "127.0.0.1:1884:1883"
+
+volumes:
+  mosquitto-data:

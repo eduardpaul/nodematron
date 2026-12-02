@@ -1,0 +1,23 @@
+.tools/
+node_modules/
+broker/data/
+.run/
+# your automations: your own directory (its own git repo, if you like), never the framework's
+/services
+# your copy of docker-compose.example.yml
+/docker-compose.yml
+/compose.yml
+# Bun's lockfile, if `bun install` writes one: the framework's packages are pinned by package-lock.json
+/bun.lock
+# secrets and the house's own configuration never go in git
+.env
+.env.*
+secrets/
+credentials/
+*.local.json
+settings*.json
+flows_cred*.json
+*.pem
+*.key
+.claude/settings.local.json
+.claude/worktrees/
