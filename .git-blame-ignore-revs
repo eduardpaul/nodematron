@@ -1,2 +1,4 @@
 # Commits that only reformat: git blame skips them (GitHub does too; locally, once:
 #   git config blame.ignoreRevsFile .git-blame-ignore-revs).
+# Adopt Biome: the reformat (blame also skips its ~80 lines of setup and lint fixes)
+003354220231ba257dcf382572dfb8d6b139749b
