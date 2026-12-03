@@ -9,7 +9,7 @@
 import { defineService, type Ctx } from "../../runtime/host.ts";
 import { map, filter, distinctUntilChanged, switchMap, timer, of, share } from "../../runtime/rx.ts";
 
-const BULB = "device/luz-entrada";
+const BULB = "device/porch-light";
 
 async function light(ctx: Ctx, on: boolean, reason: string) {
   const changed = ctx.state.on !== on;

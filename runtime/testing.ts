@@ -7,7 +7,7 @@
 //
 //   test("the doorbell lights the entrance at night", async () => {
 //     const t = await harness({ at: "2026-12-02T21:00:00+01:00" });
-//     const bulb = await t.device("luz-entrada", { state: "OFF" });
+//     const bulb = await t.device("porch-light", { state: "OFF" });
 //     await t.fake({ id: "sun", state: { dark: true } });
 //     await t.start(luz);
 //     await t.emit("doorbell", "press");

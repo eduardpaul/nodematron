@@ -17,7 +17,19 @@ credentials/
 *.local.json
 settings*.json
 flows_cred*.json
+# a Node-RED export (flows, function nodes) is the house's code and addresses
+flows*.json
+testdata/function-nodes.json
 *.pem
 *.key
 .claude/settings.local.json
 .claude/worktrees/
+# the studio's scratch copies next to a file it checks (services/ has its own .gitignore)
+.*.ts
+.*.js
+# logs, local databases, editors' and OSes' files
+*.log
+*.db
+*.sqlite
+.DS_Store
+.idea/

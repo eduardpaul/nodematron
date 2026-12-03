@@ -22,7 +22,8 @@ if (!existsSync(SRC)) { console.error(`scale: no ${SRC}/ (the services it runs: 
 const RX = process.argv[3] === "rx";
 const isBun = !!(globalThis as any).Bun;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const bus = await Bus.connect("mqtt://127.0.0.1:18830", "home", "scale");
+const BROKER = "mqtt://127.0.0.1:18830"; // a dev broker (npm run broker), passed to the children too: never the default
+const bus = await Bus.connect(BROKER, "home", "scale");
 const call = async (id: string, cmd: string, args: any = {}) => (await bus.request(`home/${id}/cmd/${cmd}`, args, { timeoutMs: 300 })).payload;
 
 async function measure(n: number) {
@@ -55,10 +56,10 @@ export default defineService({
     ctx.watch("device/+", () => ctx.setState({ seen: ctx.state.seen + 1 }));
   },
 });`);
-  const sim = spawn(process.execPath, ["sim/fake-z2m.ts"], { stdio: "ignore" }); children.add(sim);
+  const sim = spawn(process.execPath, ["sim/fake-z2m.ts"], { stdio: "ignore", env: { ...process.env, BROKER } }); children.add(sim);
   await sleep(500);
   const t = performance.now();
-  const rt = spawn(process.execPath, [...(isBun ? [] : ["--expose-gc"]), "runtime/main.ts", dir], { stdio: "ignore", env: { ...process.env, HTTP_PORT: "0", SETTINGS_FILE: SETTINGS } }); children.add(rt);
+  const rt = spawn(process.execPath, [...(isBun ? [] : ["--expose-gc"]), "runtime/main.ts", dir], { stdio: "ignore", env: { ...process.env, BROKER, HTTP_PORT: "0", SETTINGS_FILE: SETTINGS } }); children.add(rt);
   let ok = false;
   for (let i = 0; i < 100 && !ok; i++) { try { ok = (await call(n ? `auto-${n - 1}` : "home", n ? "poke" : "set", n ? { n: 1 } : { name: "Casa" }))?.ok; } catch { await sleep(20); } }
   const startMs = performance.now() - t;

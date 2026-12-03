@@ -2,7 +2,7 @@
 // written the way services write them. It runs too (nothing here reaches the outside at start).
 import { defineService, type Ctx } from "../../runtime/host.ts";
 
-const LAMP = "device/luz-entrada";
+const LAMP = "device/porch-light";
 const TOPICS = ["hap/a", "hap/b"];
 
 // Its first parameter is not a ctx: `list.emit` is not an effect of this service.

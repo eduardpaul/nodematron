@@ -574,7 +574,7 @@ export async function mountStudio(opts: StudioOptions): Promise<Mount> {
         const locked = denied.startsWith("locked");
         if (path.startsWith(`${prefix}/api/`)) return json(res, locked ? 503 : 403, { error: denied });
         res.writeHead(locked ? 503 : 403, { ...SAFE_HEADERS, "content-type": "text/plain; charset=utf-8" });
-        return res.end(`Studio: ${denied}\n`);
+        return res.end(`Studio: ${denied}\n${locked ? "" : "Add ?token=<STUDIO_TOKEN> to the address; in Docker, `docker compose exec nodematron studio-url` prints it.\n"}`);
       }
       // ?token=… once: kept as a cookie for this path, and taken out of the address bar
       if (url.searchParams.has("token") && needToken) {

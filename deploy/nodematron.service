@@ -6,8 +6,8 @@
 #   sudo systemctl enable --now nodematron      journalctl -u nodematron -f
 # Secrets: put each in /etc/nodematron/credentials/<NAME> (root-only), listed in LoadCredential;
 # services read them with ctx.secret("NAME") (runtime/secrets.ts).
-# The house's configuration (the TV's address, chat ids, URLs...) is not here: it is each
-# service's settings, set in the app (studio, the owner's chat, `ctl call <service> settings`).
+# Your services' configuration (addresses, chat ids, URLs...) is not here: it is each
+# service's settings, set in the app (studio, `ctl call <service> settings`).
 # Only the process's own settings are environment variables.
 [Unit]
 Description=Nodematron: home automations as services on MQTT
@@ -19,15 +19,16 @@ Type=simple
 User=nodematron
 WorkingDirectory=/opt/nodematron
 ExecStart=/opt/nodematron/.tools/bun runtime/main.ts services
-Environment=BROKER=mqtt://127.0.0.1:18830
+Environment=BROKER=mqtt://127.0.0.1:1883
 Environment=ROOT=home
 Environment=RUNTIME_ID=main
 Environment=TYPES_OUT=services/services.d.ts
 Environment=LOG_TIME=0
 Environment=HTTP_PORT=8780
 Environment=HTTP_HOST=127.0.0.1
-# Shadow the house without acting on it (MQTT outside ROOT and HTTP POSTs are only logged):
-Environment=DRY_RUN=1
+# To shadow another system first (Node-RED) without acting on anything: MQTT outside ROOT and
+# HTTP POSTs are only logged
+# Environment=DRY_RUN=1
 # LoadCredential=TELEGRAM_TOKEN:/etc/nodematron/credentials/TELEGRAM_TOKEN
 # A broker that asks for a login: the user here, the password as the credential BROKER_PASSWORD
 # (not in BROKER's URL: it would show in ps)
@@ -37,7 +38,7 @@ Restart=always
 RestartSec=2
 # a stuck shutdown must not block a restart
 TimeoutStopSec=10
-# the runtime needs little; cap it so a leak cannot take the Pi down
+# the runtime needs little; cap it so a leak cannot take the machine down
 MemoryMax=300M
 NoNewPrivileges=true
 

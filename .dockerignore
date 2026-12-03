@@ -24,4 +24,9 @@ deploy
 Dockerfile
 docker-compose*.yml
 *.md
-poc.sh
+.github
+*.log
+*.pem
+*.key
+flows*.json
+**/.*.js

@@ -1,6 +1,23 @@
 {
   "name": "nodematron",
   "private": true,
+  "description": "Home automations as TypeScript services on MQTT 5: runtime, studio and test harness",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/eduardpaul/nodematron.git"
+  },
+  "keywords": [
+    "home-automation",
+    "mqtt",
+    "typescript",
+    "bun",
+    "node-red",
+    "zigbee2mqtt"
+  ],
+  "engines": {
+    "bun": "1.4.5"
+  },
   "type": "module",
   "dependencies": {
     "mqtt": "^5.10.0",
@@ -14,16 +31,22 @@
     "typescript5": "npm:typescript@5.9"
   },
   "scripts": {
-    "types:test": ".tools/bun tools/gen-types.ts test/types test/services.d.ts testdata/bridge-devices.json",
+    "setup": "sh tools/setup.sh",
     "test": ".tools/bun test/run.ts",
     "test:node": "node test/run.ts",
     "test:watch": ".tools/bun test/run.ts --watch",
-    "ctl": ".tools/bun tools/ctl.ts",
-    "types": ".tools/bun tools/gen-types.ts services",
+    "typecheck": "tsc -p . && tsc -p starter",
     "check": "tsc -p . && tsc -p starter && .tools/bun test/run.ts",
-    "e2e": ".tools/bun test/e2e.ts",
-    "dev": "WATCH=1 TYPES_OUT=services/services.d.ts .tools/bun runtime/main.ts services",
-    "start": ".tools/bun runtime/main.ts services",
-    "setup": "sh tools/setup.sh"
+    "types": ".tools/bun tools/gen-types.ts services",
+    "types:test": ".tools/bun tools/gen-types.ts test/types test/services.d.ts testdata/bridge-devices.json",
+    "broker": "docker run -d --name nodematron-broker -p 127.0.0.1:${BROKER_PORT:-18830}:1883 -v \"$(pwd)/broker/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro\" eclipse-mosquitto:2",
+    "broker:stop": "docker rm -f -v nodematron-broker",
+    "dev": "BROKER=${BROKER:-mqtt://127.0.0.1:18830} WATCH=1 TYPES_OUT=services/services.d.ts .tools/bun runtime/main.ts services",
+    "start": "BROKER=${BROKER:-mqtt://127.0.0.1:18830} .tools/bun runtime/main.ts services",
+    "dev:start": "bash tools/dev.sh start",
+    "dev:stop": "bash tools/dev.sh stop",
+    "dev:logs": "bash tools/dev.sh logs",
+    "sim": "BROKER=${BROKER:-mqtt://127.0.0.1:18830} .tools/bun sim/fake-z2m.ts",
+    "ctl": "BROKER=${BROKER:-mqtt://127.0.0.1:18830} .tools/bun tools/ctl.ts"
   }
 }

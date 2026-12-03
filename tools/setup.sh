@@ -1,7 +1,8 @@
 #!/bin/sh
-# What the repo's commands need without Docker: Bun (the pinned version) as .tools/bun, and the
-# packages in node_modules/. Run it after a clone and after an upgrade that changes package.json.
-#   tools/setup.sh
+# What the repo's commands need without Docker: Bun (the pinned version) as .tools/bun, the
+# packages in node_modules/, and a services/ to start from (a copy of starter/, if there is none).
+# Run it after a clone and after an upgrade that changes package.json.
+#   tools/setup.sh        (or: npm run setup)
 # Bun: .tools/bun if it is already the right version; else `bun` on PATH if it is; else the release
 # from github.com/oven-sh/bun, checked against its SHASUMS256.txt (needs curl and unzip).
 set -e
@@ -35,5 +36,13 @@ else
 fi
 # the framework's packages, as package-lock.json pins them
 .tools/bun install --frozen-lockfile
+# your automations: a copy of the starter on a new clone (never touched once it exists)
+if [ ! -e services ]; then
+  cp -R starter services
+  echo "services/: a copy of starter/, for your automations (not in git)"
+fi
 # your services' own packages, if they have any
-if [ -f services/package.json ]; then (cd services && ../.tools/bun install); fi
+if [ -f services/package.json ] && .tools/bun -e 'const p = require(process.argv[1]); process.exit(Object.keys({ ...p.dependencies, ...p.optionalDependencies }).length ? 0 : 1)' "$PWD/services/package.json"; then
+  (cd services && ../.tools/bun install)
+fi
+echo "ready: npm test (or .tools/bun test/run.ts); a broker for npm run dev: npm run broker"

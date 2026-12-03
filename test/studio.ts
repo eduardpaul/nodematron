@@ -1,4 +1,4 @@
-// The studio for real: a runtime on the POC broker (127.0.0.1:18830, root "studiotest") with the
+// The studio for real: a runtime on the dev broker (npm run broker, 127.0.0.1:18830, root "studiotest") with the
 // studio's fixtures, driven through the studio's HTTP API like the page does.
 //   .tools/bun test/studio.ts   |   node test/studio.ts
 // A rule becomes a running service; a structured edit is typechecked, saved, hot-reloaded and
@@ -12,7 +12,7 @@ import { ruleToCode, type Rule } from "../studio/generate.ts";
 import { loadAll } from "../studio/cli.ts";
 import { Bus, type Msg } from "../runtime/bus.ts";
 
-const BROKER = "mqtt://127.0.0.1:18830"; // the POC broker, never the house's
+const BROKER = "mqtt://127.0.0.1:18830"; // the dev broker (npm run broker), never a real one
 const ROOT = "studiotest";
 const results: boolean[] = [];
 const check = (name: string, ok: boolean, detail = "") => { results.push(ok); console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? `  (${detail})` : ""}`); };
@@ -28,21 +28,21 @@ const rule: Rule = {
   id: "jardin-timbre", title: "Luz del jardín con el timbre", doc: "When somebody rings at night, light the garden for a while.",
   when: { event: "doorbell/press" },
   only: [{ service: "sun", field: "dark", is: true }],
-  then: [{ call: "device/luz-jardin", command: "set", args: { state: "ON" } }],
-  after: { seconds: 2, then: [{ call: "device/luz-jardin", command: "set", args: { state: "OFF" } }] },
+  then: [{ call: "device/garden-light", command: "set", args: { state: "ON" } }],
+  after: { seconds: 2, then: [{ call: "device/garden-light", command: "set", args: { state: "OFF" } }] },
 };
 const gm = reflect("jardin-timbre.ts", ruleToCode(rule));
-check("a rule becomes a service that reads back as the rule", !gm.errors.length && gm.handlers.some((h) => h.label.includes("doorbell") && h.fn?.effects.some((e) => e.target === "device/luz-jardin.set")));
+check("a rule becomes a service that reads back as the rule", !gm.errors.length && gm.handlers.some((h) => h.label.includes("doorbell") && h.fn?.effects.some((e) => e.target === "device/garden-light.set")));
 
-// ---------------------------------------------------------------- a runtime on the POC broker
+// ---------------------------------------------------------------- a runtime on the dev broker
 const DIR = ".run/services-studio";
 rmSync(DIR, { recursive: true, force: true });
 cpSync("studio/fixtures", DIR, { recursive: true }); // same depth: "../../runtime/" still resolves
 rmSync(`${DIR}/odd.ts`); // it warns on purpose; not needed here
 writeFileSync(`${DIR}/jardin-timbre.ts`, ruleToCode(rule, "../../runtime"));
 // the garden light: a stand-in device that reports what it was told
-writeFileSync(`${DIR}/luz-jardin.ts`, `import { defineService } from "../../runtime/host.ts";
-export default defineService({ id: "device/luz-jardin", kind: "device", title: "Luz del jardín (test)", state: { state: "OFF" } as Record<string, any>,
+writeFileSync(`${DIR}/garden-light.ts`, `import { defineService } from "../../runtime/host.ts";
+export default defineService({ id: "device/garden-light", kind: "device", title: "Luz del jardín (test)", state: { state: "OFF" } as Record<string, any>,
   commands: { set: { doc: "Sets the light", args: { "*": { type: "any" } }, run(ctx, args) { ctx.setState(args); return { sent: args }; } } } });
 `);
 const SECRETS = ".run/studio-no-secrets";
@@ -105,15 +105,15 @@ try {
   // a command through the studio, then the rule runs
   const dark = await api("POST", "call", { service: "sun", command: "override", args: { dark: true } });
   check("a command run from the studio", dark.body?.ok === true && dark.body.value?.dark === true, `${dark.body?.ms} ms`);
-  const light = (pred: (p: any) => boolean) => waitFor(`${ROOT}/device/luz-jardin/state`, (m) => pred(m.payload));
-  await api("POST", "call", { service: "device/luz-jardin", command: "set", args: { state: "OFF" } });
+  const light = (pred: (p: any) => boolean) => waitFor(`${ROOT}/device/garden-light/state`, (m) => pred(m.payload));
+  await api("POST", "call", { service: "device/garden-light", command: "set", args: { state: "OFF" } });
   let on = light((p) => p?.state === "ON");
   bus.publish(`${ROOT}/doorbell/event/press`, {}, { src: "doorbell" });
   const on1 = await on;
   check("the rule runs (doorbell at night → garden light on)", !!on1, JSON.stringify(on1?.payload));
   await sleep(1300); // $wiring is published a second after something new is seen
   const g = await api("GET", "services");
-  const e = g.body.graph.edges.find((x: any) => x.from === "jardin-timbre" && x.to === "device/luz-jardin");
+  const e = g.body.graph.edges.find((x: any) => x.from === "jardin-timbre" && x.to === "device/garden-light");
   check("the map: the call is drawn solid once seen ($wiring)", e?.state === "observed", JSON.stringify(e));
 
   // live data
@@ -136,7 +136,7 @@ try {
   const reloaded = await meta1;
   const reloadMs = performance.now() - t;
   check("an edit is typechecked and saved", ed.status === 200 && ed.body.saved && ed.body.changedLines === 1, `${ed.body?.check?.ms} ms typecheck, ${saveMs.toFixed(0)} ms in all`);
-  await api("POST", "call", { service: "device/luz-jardin", command: "set", args: { state: "OFF" } });
+  await api("POST", "call", { service: "device/garden-light", command: "set", args: { state: "OFF" } });
   on = light((p) => p?.state === "ON");
   bus.publish(`${ROOT}/doorbell/event/press`, {}, { src: "doorbell" });
   const on2 = await on;

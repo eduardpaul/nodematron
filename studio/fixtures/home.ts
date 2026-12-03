@@ -3,8 +3,8 @@
 import { defineService } from "../../runtime/host.ts";
 
 export default defineService({
-  id: "home", kind: "config", title: "Casa", doc: "Where the house is: the location sun, weather and others use.",
-  state: { name: "Casa", latitude: 40.4168, longitude: -3.7038, timezone: "Europe/Madrid" },
+  id: "home", kind: "config", title: "Home", doc: "Where the house is: the location sun, weather and others use.",
+  state: { name: "Home", latitude: 40.4168, longitude: -3.7038, timezone: "Europe/Madrid" },
   types: {
     latitude: { type: "number", min: -90, max: 90, unit: "°" },
     longitude: { type: "number", min: -180, max: 180, unit: "°", doc: "east positive" },

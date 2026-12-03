@@ -1,4 +1,4 @@
-// ctl: look at the services and drive them from a terminal (the POC broker by default).
+// ctl: look at the services and drive them from a terminal (BROKER, default mqtt://127.0.0.1:1883).
 //   ctl ls                                 every service: kind, contracts, commands
 //   ctl describe <id>                      what it is: doc, commands and their arguments, settings
 //                                          (now), events, state fields, schedules, what it is wired to
@@ -14,7 +14,7 @@
 //   ctl pub <topic> [payload] [--retain]   a raw message (zigbee2mqtt/…, hap/…); "" --retain clears
 //   ctl forget <id>                        clears what a service that is gone left (state, $store, $meta…)
 //   ctl health | stats [runtime] | tools | types [out]
-// Env: BROKER (mqtt://127.0.0.1:18830), ROOT (home), BROKER_USERNAME + secret BROKER_PASSWORD. Exit: 0 ok, 1 refused or unhealthy, 2 usage,
+// Env: BROKER (mqtt://127.0.0.1:1883), ROOT (home), BROKER_USERNAME + secret BROKER_PASSWORD. Exit: 0 ok, 1 refused or unhealthy, 2 usage,
 // not found or no broker. Tested in memory: test/unit/ctl.test.ts.
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -26,7 +26,7 @@ const USAGE = `ctl ls | describe <id> | state <id> [path] | store <id> [path] | 
     call <id> <cmd> [json | k=v …] | why <id> | why mqtt:<topic>
     watch [id | mqtt:<filter>] [--for 30s] [--all] | emit <id> <event> [json | k=v …]
     pub <topic> [payload] [--retain] | forget <id> | health | stats [runtime] | tools | types [out]
-env: BROKER (mqtt://127.0.0.1:18830), ROOT (home), BROKER_USERNAME (+ secret BROKER_PASSWORD)`;
+env: BROKER (mqtt://127.0.0.1:1883), ROOT (home), BROKER_USERNAME (+ secret BROKER_PASSWORD)`;
 
 /** A mistake of the caller (exit 2): unknown service, bad arguments. */
 class Usage extends Error {}
@@ -280,11 +280,11 @@ function toolSchema(args: any) {
 
 // ---------------------------------------------------------------- the command line
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const broker = process.env.BROKER || "mqtt://127.0.0.1:18830", root = process.env.ROOT || "home";
+  const broker = process.env.BROKER || "mqtt://127.0.0.1:1883", root = process.env.ROOT || "home";
   let timer: any;
   const bus = await Promise.race([Bus.connect(broker, root, "ctl"), new Promise<null>((r) => { timer = setTimeout(() => r(null), 5000); })]);
   clearTimeout(timer);
-  if (!bus) { console.error(`ctl: no broker at ${broker} after 5 s (the POC broker: docker start poc-mosquitto)`); process.exit(2); }
+  if (!bus) { console.error(`ctl: no broker at ${broker} after 5 s (set BROKER; a dev broker: npm run broker)`); process.exit(2); }
   const code = await ctl(bus, root, process.argv.slice(2));
   await bus.close();
   process.exit(code);

@@ -7,6 +7,8 @@
 #   docker build -t nodematron:dev .                     the runtime and the studio (default)
 #   docker build -t nodematron:slim --target slim .      the runtime only (no studio: smaller)
 #   docker buildx build --platform linux/arm64,linux/amd64 -t <registry>/nodematron:<tag> --push .
+#     (add --label org.opencontainers.image.source=https://github.com/<owner>/<repo> so the
+#     registry links the image to its repository)
 #
 # Nothing here is specific to an architecture: packages with native code are installed for the
 # platform being built (oxc-parser and TypeScript 7 pick their binary from optionalDependencies).
@@ -37,11 +39,14 @@ ENV HTTP_HOST=0.0.0.0 \
     HTTP_PORT=8780 \
     SECRETS_DIR=/run/secrets \
     TYPES_OUT=/app/services/services.d.ts
+LABEL org.opencontainers.image.title="nodematron" \
+      org.opencontainers.image.description="Home automations as TypeScript services on MQTT 5: the runtime and the studio. Mount your services at /app/services."
 COPY --chmod=0755 docker/entrypoint.sh /usr/local/bin/nodematron
-# `docker compose exec nodematron ctl ls`: ctl is the same script
-RUN ln -s nodematron /usr/local/bin/ctl
-# /app/.run: the studio's caches (the only thing written outside /app/services)
-RUN mkdir -p /app/services /app/.run && chown bun:bun /app/services /app/.run
+# `docker compose exec nodematron ctl ls`, `… studio-url`: the same script
+RUN ln -s nodematron /usr/local/bin/ctl && ln -s nodematron /usr/local/bin/studio-url
+# /app/.run: the studio's caches and its token when none is given (the only things written outside
+# /app/services); writable by any uid, for a container run with `user:` as the owner of ./services
+RUN mkdir -p /app/services /app/.run && chown bun:bun /app/services && chmod 1777 /app/.run
 EXPOSE 8780
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
   CMD [ "$HTTP_PORT" = 0 ] || wget -q -O /dev/null "http://127.0.0.1:${HTTP_PORT}/healthz" || exit 1

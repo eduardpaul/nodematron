@@ -2,7 +2,7 @@
 //   idle   RSS of an empty process
 //   vm     the 29 function nodes as Node-RED runs them (node:vm context per node)
 //   plain  the 29 function nodes as plain async functions (no vm), one scope each
-//   mqtt   mqtt.js connected to the POC broker: 20 000 messages to itself, QoS 0 and 1
+//   mqtt   mqtt.js connected to the dev broker (npm run broker): 20 000 messages to itself, QoS 0 and 1
 // Messages arrive as JSON strings (as from MQTT), so parsing is counted.
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
@@ -48,7 +48,7 @@ async function functionNodes(make) {
     return ((performance.now() - t) * 1000 / n).toFixed(1);
   };
   const big = await time(`{"topic":"zigbee2mqtt/bridge/devices","payload":${devices}}`, 200);
-  const dev = await time('{"topic":"zigbee2mqtt/humo-cocina","payload":{"battery":12}}', 2000);
+  const dev = await time('{"topic":"zigbee2mqtt/kitchen-smoke","payload":{"battery":12}}', 2000);
   const tick = await time('{"topic":"tick","payload":""}', 2000);
   out(`RSS ${loaded.toFixed(1)} MB (29 nodes +${(loaded - base).toFixed(1)})  tick ${tick} µs  device ${dev} µs  27KB ${big} µs`);
 }

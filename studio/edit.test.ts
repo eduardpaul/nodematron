@@ -62,12 +62,12 @@ test("a setting goes to the config command, live; without one, the studio says w
 
 test("a rule becomes an ordinary service that reads back as the rule", () => {
   const code = ruleToCode({ id: "jardin", title: "Jardín", when: { event: "doorbell/press" }, only: [{ service: "sun", field: "dark", is: true }],
-    then: [{ call: "device/luz-jardin", command: "set", args: { state: "ON" } }], after: { seconds: 60, then: [{ call: "device/luz-jardin", command: "set", args: { state: "OFF" } }] } });
+    then: [{ call: "device/garden-light", command: "set", args: { state: "ON" } }], after: { seconds: 60, then: [{ call: "device/garden-light", command: "set", args: { state: "OFF" } }] } });
   const m = reflect("jardin.ts", code);
   assert.deepEqual(m.errors, []);
   const h = m.handlers.find((x) => x.label.includes("doorbell"))!;
   const on = h.fn!.effects.find((e) => e.kind === "call")!;
-  assert.equal(on.target, "device/luz-jardin.set");
+  assert.equal(on.target, "device/garden-light.set");
   assert.match(on.when.map((c) => c.label).join(" && "), /sun\.dark === true/);
   assert.ok(h.fn!.effects.some((e) => e.kind === "timer"));
   assert.ok(m.commands.config, "its settings are a command");

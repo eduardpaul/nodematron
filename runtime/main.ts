@@ -5,7 +5,7 @@
 // the directory has a file that re-exports it: `export { default } from "../integrations/sun.ts";`.
 // Its npm packages: its own package.json and node_modules (see docs/getting-started.md).
 // Env:
-//   BROKER (mqtt://127.0.0.1:18830), ROOT (home), RUNTIME_ID (main)
+//   BROKER (mqtt://127.0.0.1:1883), ROOT (home), RUNTIME_ID (main)
 //   BROKER_USERNAME  a broker that asks for a login: this user, and the secret BROKER_PASSWORD
 //   WATCH=1          hot reload: a saved service restarts alone; a changed helper (or a file under
 //                    integrations/) restarts the process
@@ -19,7 +19,7 @@
 //                    has set yet (a new install, tests). The house's configuration lives in the
 //                    app (each service's settings, in its $store): this only seeds it.
 //   PID_FILE         this process writes its pid there (also the fresh process a WATCH restart
-//                    starts, so `poc.sh stop` finds it)
+//                    starts, so `tools/dev.sh stop` finds it)
 //   LOG_LEVEL, LOG_TIME=0 (see runtime/log.ts); secrets: see runtime/secrets.ts
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, watch, writeFileSync } from "node:fs";
@@ -32,7 +32,7 @@ import type { Mount } from "./server.ts";
 const log = logger("runtime");
 const env = process.env;
 if (env.PID_FILE) writeFileSync(env.PID_FILE, String(process.pid));
-const broker = env.BROKER || "mqtt://127.0.0.1:18830";
+const broker = env.BROKER || "mqtt://127.0.0.1:1883";
 const root = env.ROOT || "home";
 const rid = env.RUNTIME_ID || "main";
 const dir = process.argv[2] || "services";

@@ -3,8 +3,71 @@
 export {};
 declare module "../runtime/host.ts" {
   interface Services {
-    /** Heiman Smart smoke alarm: Zigbee device humo-cocina (HS1SA-E-PLUS), through Zigbee2MQTT. */
-    "device/humo-cocina": {
+    /** Innr Smart Bulb Colour E27 1200lm: Zigbee device garden-light (RB 287 C), through Zigbee2MQTT. */
+    "device/garden-light": {
+      kind: "device";
+      provides: "device" | "light";
+      state: {
+        /** online in Zigbee2MQTT */
+        available: boolean | null;
+        /** Brightness of this light 0..254 */
+        brightness?: number;
+        /** Color of this light expressed as hue/saturation */
+        color?: {
+          hue?: number;
+          saturation?: number;
+          x?: number;
+          y?: number;
+        };
+        /** Color temperature of this light (mired) 153..556 */
+        color_temp?: number;
+        /** Color temperature after cold power on of this light (mired) 153..556 */
+        color_temp_startup?: number;
+        /** Link quality (signal strength) (lqi) 0..255 */
+        linkquality?: number;
+        /** Controls the behavior when the device is powered on after power loss */
+        power_on_behavior?: "off" | "on" | "toggle" | "previous";
+        /** On/off state of this light */
+        state?: "ON" | "OFF";
+        [field: string]: unknown;
+      };
+      commands: {
+        /** Ask garden-light to report state, brightness, color_temp, color_temp_startup, color, power_on_behavior now (the answer arrives as state) */
+        get: { args: {
+          /** default: all it can report on request */
+          fields?: Array<"state" | "brightness" | "color_temp" | "color_temp_startup" | "color" | "power_on_behavior">;
+        }; returns: any };
+        /** Set garden-light: state, brightness, color_temp, color_temp_startup, color, transition, effect, power_on_behavior */
+        set: { args: {
+          /** Brightness of this light 0..254 */
+          brightness?: number;
+          /** Color of this light expressed as hue/saturation */
+          color?: {
+            hue: number;
+            saturation: number;
+            x: number;
+            y: number;
+          };
+          /** Color temperature of this light (mired) 153..556 */
+          color_temp?: number;
+          /** Color temperature after cold power on of this light (mired) 153..556 */
+          color_temp_startup?: number;
+          /** Triggers an effect on the light (e.g. make light blink for a few seconds) */
+          effect?: "blink" | "breathe" | "okay" | "channel_change" | "finish_effect" | "stop_effect" | "colorloop" | "stop_colorloop";
+          /** Controls the behavior when the device is powered on after power loss */
+          power_on_behavior?: "off" | "on" | "toggle" | "previous";
+          /** On/off state of this light */
+          state?: "ON" | "OFF" | "TOGGLE";
+          /** fade time (s) 0..300 */
+          transition?: number;
+        }; returns: {
+          sent: Record<string, any>;
+        } };
+      };
+      events: {};
+    };
+    /** Heiman Smart smoke alarm: Zigbee device kitchen-smoke (HS1SA-E-PLUS), through Zigbee2MQTT. */
+    "device/kitchen-smoke": {
       kind: "device";
       provides: "device" | "battery";
       state: {
@@ -53,12 +116,12 @@ declare module "../runtime/host.ts" {
         [field: string]: unknown;
       };
       commands: {
-        /** Ask humo-cocina to report battery, temperature, fault_state, muted, temporary_mute, heartbeat_indicator, interconnectable, smoke_level, smoke_unit, chamber_contamination, link_available, siren_for_automation_only, temperature_offset, reported_packages, rejoin_count, reboot_count now (the answer arrives as state) */
+        /** Ask kitchen-smoke to report battery, temperature, fault_state, muted, temporary_mute, heartbeat_indicator, interconnectable, smoke_level, smoke_unit, chamber_contamination, link_available, siren_for_automation_only, temperature_offset, reported_packages, rejoin_count, reboot_count now (the answer arrives as state) */
         get: { args: {
           /** default: all it can report on request */
           fields?: Array<"battery" | "temperature" | "fault_state" | "muted" | "temporary_mute" | "heartbeat_indicator" | "interconnectable" | "smoke_level" | "smoke_unit" | "chamber_contamination" | "link_available" | "siren_for_automation_only" | "temperature_offset" | "reported_packages" | "rejoin_count" | "reboot_count">;
         }; returns: any };
-        /** Set humo-cocina: identify, trigger_selftest, temporary_mute, heartbeat_indicator, siren_for_automation_only, temperature_offset */
+        /** Set kitchen-smoke: identify, trigger_selftest, temporary_mute, heartbeat_indicator, siren_for_automation_only, temperature_offset */
         set: { args: {
           /** Enable/disable the indicator on product */
           heartbeat_indicator?: "true" | "false";
@@ -78,8 +141,8 @@ declare module "../runtime/host.ts" {
       };
       events: {};
     };
-    /** Innr Smart Bulb Colour E27 1200lm: Zigbee device luz-entrada (RB 287 C), through Zigbee2MQTT. */
-    "device/luz-entrada": {
+    /** Innr Smart Bulb Colour E27 1200lm: Zigbee device porch-light (RB 287 C), through Zigbee2MQTT. */
+    "device/porch-light": {
       kind: "device";
       provides: "device" | "light";
       state: {
@@ -107,12 +170,12 @@ declare module "../runtime/host.ts" {
         [field: string]: unknown;
       };
       commands: {
-        /** Ask luz-entrada to report state, brightness, color_temp, color_temp_startup, color, power_on_behavior now (the answer arrives as state) */
+        /** Ask porch-light to report state, brightness, color_temp, color_temp_startup, color, power_on_behavior now (the answer arrives as state) */
         get: { args: {
           /** default: all it can report on request */
           fields?: Array<"state" | "brightness" | "color_temp" | "color_temp_startup" | "color" | "power_on_behavior">;
         }; returns: any };
-        /** Set luz-entrada: state, brightness, color_temp, color_temp_startup, color, transition, effect, power_on_behavior */
+        /** Set porch-light: state, brightness, color_temp, color_temp_startup, color, transition, effect, power_on_behavior */
         set: { args: {
           /** Brightness of this light 0..254 */
           brightness?: number;
@@ -141,71 +204,8 @@ declare module "../runtime/host.ts" {
       };
       events: {};
     };
-    /** Innr Smart Bulb Colour E27 1200lm: Zigbee device luz-jardin (RB 287 C), through Zigbee2MQTT. */
-    "device/luz-jardin": {
-      kind: "device";
-      provides: "device" | "light";
-      state: {
-        /** online in Zigbee2MQTT */
-        available: boolean | null;
-        /** Brightness of this light 0..254 */
-        brightness?: number;
-        /** Color of this light expressed as hue/saturation */
-        color?: {
-          hue?: number;
-          saturation?: number;
-          x?: number;
-          y?: number;
-        };
-        /** Color temperature of this light (mired) 153..556 */
-        color_temp?: number;
-        /** Color temperature after cold power on of this light (mired) 153..556 */
-        color_temp_startup?: number;
-        /** Link quality (signal strength) (lqi) 0..255 */
-        linkquality?: number;
-        /** Controls the behavior when the device is powered on after power loss */
-        power_on_behavior?: "off" | "on" | "toggle" | "previous";
-        /** On/off state of this light */
-        state?: "ON" | "OFF";
-        [field: string]: unknown;
-      };
-      commands: {
-        /** Ask luz-jardin to report state, brightness, color_temp, color_temp_startup, color, power_on_behavior now (the answer arrives as state) */
-        get: { args: {
-          /** default: all it can report on request */
-          fields?: Array<"state" | "brightness" | "color_temp" | "color_temp_startup" | "color" | "power_on_behavior">;
-        }; returns: any };
-        /** Set luz-jardin: state, brightness, color_temp, color_temp_startup, color, transition, effect, power_on_behavior */
-        set: { args: {
-          /** Brightness of this light 0..254 */
-          brightness?: number;
-          /** Color of this light expressed as hue/saturation */
-          color?: {
-            hue: number;
-            saturation: number;
-            x: number;
-            y: number;
-          };
-          /** Color temperature of this light (mired) 153..556 */
-          color_temp?: number;
-          /** Color temperature after cold power on of this light (mired) 153..556 */
-          color_temp_startup?: number;
-          /** Triggers an effect on the light (e.g. make light blink for a few seconds) */
-          effect?: "blink" | "breathe" | "okay" | "channel_change" | "finish_effect" | "stop_effect" | "colorloop" | "stop_colorloop";
-          /** Controls the behavior when the device is powered on after power loss */
-          power_on_behavior?: "off" | "on" | "toggle" | "previous";
-          /** On/off state of this light */
-          state?: "ON" | "OFF" | "TOGGLE";
-          /** fade time (s) 0..300 */
-          transition?: number;
-        }; returns: {
-          sent: Record<string, any>;
-        } };
-      };
-      events: {};
-    };
-    /** Aqara Motion sensor P1: Zigbee device movimiento-entrada (RTCGQ14LM), through Zigbee2MQTT. */
-    "device/movimiento-entrada": {
+    /** Aqara Motion sensor P1: Zigbee device porch-motion (RTCGQ14LM), through Zigbee2MQTT. */
+    "device/porch-motion": {
       kind: "device";
       provides: "device" | "battery" | "motion";
       state: {
@@ -232,12 +232,12 @@ declare module "../runtime/host.ts" {
         [field: string]: unknown;
       };
       commands: {
-        /** Ask movimiento-entrada to report motion_sensitivity, detection_interval, trigger_indicator now (the answer arrives as state) */
+        /** Ask porch-motion to report motion_sensitivity, detection_interval, trigger_indicator now (the answer arrives as state) */
         get: { args: {
           /** default: all it can report on request */
           fields?: Array<"motion_sensitivity" | "detection_interval" | "trigger_indicator">;
         }; returns: any };
-        /** Set movimiento-entrada: motion_sensitivity, detection_interval, trigger_indicator */
+        /** Set porch-motion: motion_sensitivity, detection_interval, trigger_indicator */
         set: { args: {
           /** Time interval between action detection. Press pairing button right before changing this otherwise it will fail. (s) 2..65535 */
           detection_interval?: number;
@@ -251,8 +251,8 @@ declare module "../runtime/host.ts" {
       };
       events: {};
     };
-    /** SONOFF Sonoff Zigbee 3.0 USB Dongle Plus (EFR32MG21) with router firmware: Zigbee device repetidor (ZBDongle-E), through Zigbee2MQTT. */
-    "device/repetidor": {
+    /** SONOFF Sonoff Zigbee 3.0 USB Dongle Plus (EFR32MG21) with router firmware: Zigbee device repeater (ZBDongle-E), through Zigbee2MQTT. */
+    "device/repeater": {
       kind: "device";
       provides: "device";
       state: {
@@ -267,8 +267,8 @@ declare module "../runtime/host.ts" {
       commands: {};
       events: {};
     };
-    /** Tuya Wall thermostat: Zigbee device termostato (ZWT198/ZWT100-BH), through Zigbee2MQTT. */
-    "device/termostato": {
+    /** Tuya Wall thermostat: Zigbee device thermostat (ZWT198/ZWT100-BH), through Zigbee2MQTT. */
+    "device/thermostat": {
       kind: "device";
       provides: "device" | "climate";
       state: {
@@ -311,7 +311,7 @@ declare module "../runtime/host.ts" {
         [field: string]: unknown;
       };
       commands: {
-        /** Set termostato: factory_reset, child_lock, sensor, system_mode, preset, current_heating_setpoint, local_temperature_calibration, frost_protection, max_temperature_limit, deadzone_temperature, backlight_mode, working_day */
+        /** Set thermostat: factory_reset, child_lock, sensor, system_mode, preset, current_heating_setpoint, local_temperature_calibration, frost_protection, max_temperature_limit, deadzone_temperature, backlight_mode, working_day */
         set: { args: {
           /** Intensity of the backlight */
           backlight_mode?: "off" | "low" | "medium" | "high";
@@ -360,7 +360,7 @@ declare module "../runtime/host.ts" {
         press: any;
       };
     };
-    /** Casa: Where the house is: the location sun, weather and others use. */
+    /** Home: Where the house is: the location sun, weather and others use. */
     "home": {
       kind: "config";
       provides: never;
@@ -399,7 +399,7 @@ declare module "../runtime/host.ts" {
       };
       events: {};
     };
-    /** Sol: Whether it is dark at the house, and today's sun times. Computed locally from home's location. */
+    /** Sun: Whether it is dark at the house, and today's sun times. Computed locally from home's location. */
     "sun": {
       kind: "service";
       provides: never;

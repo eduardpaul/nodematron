@@ -1,7 +1,6 @@
 // Sun: whether it is dark, computed here for the house's location (home): no network. Dark is
-// from sunset + margin to sunrise - margin (luz.js's rule: 30 min). Replaces Node-RED's daily
-// Open-Meteo call: the same times within 8 s (both are computed, see runtime/solar.ts), with
-// no fallback guesses when there is no internet.
+// from sunset + margin to sunrise - margin (30 min by default). The same times as Open-Meteo within 8 s (runtime/solar.ts),
+// with no network and no fallback guesses.
 // It wakes exactly when dark changes (or the date does), not on a polling tick, and publishes
 // only when something changed. "Today" is the sun's day at the house (solar midnight to solar
 // midnight): no time zone data needed, which saves 5-8 MB; dark does not depend on it.
@@ -57,7 +56,7 @@ function update(ctx: Ctx) {
 }
 
 export default defineService({
-  id: "sun", kind: "service", title: "Sol", doc: "Whether it is dark at the house, and today's sun times. Computed locally from home's location.",
+  id: "sun", kind: "service", title: "Sun", doc: "Whether it is dark at the house, and today's sun times. Computed locally from home's location.",
   state: { dark: false, polar: null, sunrise: null, sunset: null, dawn: null, dusk: null, night: null, override: null },
   types: {
     polar: { type: "enum", values: ["day", "night"], nullable: true, doc: "the sun does not rise or set today" },

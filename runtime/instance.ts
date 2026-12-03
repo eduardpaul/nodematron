@@ -136,7 +136,7 @@ export class Instance {
     if (this.stopped || !this.started) return;
     const now = Date.now();
     if (w.staleMs && d.lastBeat !== null && now - d.lastBeat > w.staleMs) {
-      return this.trip(name, `sin señal desde hace ${Math.round((now - d.lastBeat) / 1000)} s`);
+      return this.trip(name, `no beat for ${Math.round((now - d.lastBeat) / 1000)} s`);
     }
     if (!w.check || d.checking) return;
     d.checking = true;
@@ -173,8 +173,8 @@ export class Instance {
     const rec = this.store.$watchdogs[name] || { restarts: 0, lastRestart: null, lastReason: null };
     const now = Date.now(), wait = w.minRestartMs ?? 600000;
     if (rec.lastRestart && now - rec.lastRestart < wait) {
-      if (!d.problem?.startsWith("(esperando)")) this.log.warn(`watchdog ${name}: ${reason}; recovered ${Math.round((now - rec.lastRestart) / 60000)} min ago, not again before ${wait / 60000} min`);
-      d.problem = `(esperando) ${reason}`;
+      if (!d.problem?.startsWith("(waiting)")) this.log.warn(`watchdog ${name}: ${reason}; recovered ${Math.round((now - rec.lastRestart) / 60000)} min ago, not again before ${wait / 60000} min`);
+      d.problem = `(waiting) ${reason}`;
       this.publishHealth();
       return;
     }

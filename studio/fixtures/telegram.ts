@@ -3,7 +3,7 @@
 //   /help                      every service and its commands
 //   /<service>                 its state and commands (with a button per command without arguments)
 //   /<service> <command> a=1   runs the command: arguments by name, or in the declared order
-// POC: the transport is fake (the log and the "sent" event); "receive" stands for an incoming
+// A fixture: the transport is fake (the log and the "sent" event); "receive" stands for an incoming
 // message, which the real transport would get from the Bot API.
 import { defineService, type Ctx } from "../../runtime/host.ts";
 
@@ -66,7 +66,7 @@ function send(ctx: Ctx, text: string, buttons?: any[]) {
 
 export default defineService({
   id: "telegram", kind: "integration", provides: ["notifier", "chat"], title: "Telegram",
-  doc: "The house chat. POC: fake transport (log + 'sent' event).",
+  doc: "The house chat. Fixture: fake transport (log + 'sent' event).",
   state: { sent: 0, last: null },
   types: { last: { type: "string", nullable: true } },
   events: { sent: { doc: "A message went out", payload: { text: { type: "string" }, buttons: { type: "array", of: { type: "object" } } } } },

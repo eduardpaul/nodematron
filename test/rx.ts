@@ -1,4 +1,4 @@
-// The RxJS layer's promises, in one process against the POC broker:
+// The RxJS layer's promises, in one process against the dev broker (npm run broker, 127.0.0.1:18830):
 //   .tools/bun test/rx.ts   |   node test/rx.ts
 // - after a debounce (a timer), the cause is the last message in, not the first;
 // - a stream that throws is logged and subscribed again, and keeps working;

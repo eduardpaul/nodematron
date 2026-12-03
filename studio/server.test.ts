@@ -66,7 +66,7 @@ test("the studio lists the services with their files, status and the graph of th
     const e = r.body.graph.edges.find((x: any) => x.from === "sun" && x.to === "patterns");
     assert.ok(e, "sun → patterns (it watches the sun)");
     assert.equal(e.state, "observed", "and it was seen at run time ($wiring)");
-    assert.ok(r.body.graph.edges.some((x: any) => x.to === "device/luz-entrada" && x.state === "static"), "a call not made yet: from the code only");
+    assert.ok(r.body.graph.edges.some((x: any) => x.to === "device/porch-light" && x.state === "static"), "a call not made yet: from the code only");
     const page = await w.req("GET", "/studio/");
     assert.equal(page.status, 200);
     assert.match(page.headers["content-security-policy"], /default-src 'self'/);
@@ -88,7 +88,7 @@ test("saving: a stale base hash is a conflict, a type error is not saved, a good
     assert.equal(stale.status, 409);
     assert.equal(stale.body.hash, f.body.hash, "with what is on disk, to merge");
     // a type error: not written, diagnostics on the line
-    const bad = text.replace('const LAMP = "device/luz-entrada";', 'const LAMP = "device/luz-entrada";\nconst n: number = "x";');
+    const bad = text.replace('const LAMP = "device/porch-light";', 'const LAMP = "device/porch-light";\nconst n: number = "x";');
     const r422 = await w.req("PUT", "/studio/api/file", { body: { path: "patterns.ts", text: bad, baseHash: f.body.hash } });
     if (r422.body.check?.skipped) return; // no TypeScript in node_modules
     assert.equal(r422.status, 422, JSON.stringify(r422.body).slice(0, 300));
@@ -160,10 +160,10 @@ test("new services from a template or a rule; deleting one stops it", async () =
   try {
     const r = await w.req("POST", "/studio/api/new", { body: { id: "jardin", title: "Jardín", template: "rule", rule: {
       when: { event: "doorbell/press" }, only: [{ service: "sun", field: "dark", is: true }],
-      then: [{ call: "device/luz-jardin", command: "set", args: { state: "ON" } }] } } });
+      then: [{ call: "device/garden-light", command: "set", args: { state: "ON" } }] } } });
     assert.equal(r.status, 200, JSON.stringify(r.body).slice(0, 400));
     assert.equal(r.body.reload.ok, true);
-    const bulb = await w.t.device("luz-jardin", { state: "OFF" });
+    const bulb = await w.t.device("garden-light", { state: "OFF" });
     await w.t.emit("doorbell", "press");
     assert.equal(bulb.lastSet()?.state, "ON");
     assert.equal((await w.req("POST", "/studio/api/new", { body: { id: "jardin", template: "automation" } })).status, 409);

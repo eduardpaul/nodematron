@@ -92,7 +92,7 @@ test("watchdog with a beat: armed by the first beat; overdue, the service restar
   beats.on = false;
   await t.advance("50s");
   assert.equal(t.state("poller").starts, 2, "30 s without a beat");
-  assert.match(t.events("poller", "watchdog")[0].reason, /sin señal desde hace/);
+  assert.match(t.events("poller", "watchdog")[0].reason, /no beat for \d+ s/);
   await t.advance("30m");
   assert.equal(t.state("poller").starts, 2, "never beat since: not armed, not restarted");
 });

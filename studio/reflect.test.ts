@@ -29,7 +29,7 @@ test("a guard in a helper becomes the condition of what follows it (only if dark
   const m = model("patterns.ts");
   const h = handler(m, "button");
   const call = fx(h).find((e) => e.kind === "call")!;
-  assert.equal(call.target, "device/luz-entrada.set");
+  assert.equal(call.target, "device/porch-light.set");
   assert.equal(conds(call), "state.dark");
   assert.deepEqual(call.via, ["lampFor"]);
   assert.equal(call.helper, "lampFor", "written in a helper: edits there would change every caller");
@@ -65,7 +65,7 @@ test("schedules, routes, timers, HTTP and secrets are handlers and effects like 
   assert.equal(route.name, "POST /hooks/patterns");
   assert.deepEqual(fx(route).map((e) => e.wiring), ["emits:seen"]);
   const off = m.handlers.find((h) => h.kind === "timer" && h.name === "off")!;
-  assert.equal(fx(off)[0].target, "device/luz-entrada.set");
+  assert.equal(fx(off)[0].target, "device/porch-light.set");
   const ping = fx(handler(m, "ping"));
   assert.ok(ping.some((e) => e.kind === "secret" && e.target === "PING_TOKEN"));
   const http = ping.find((e) => e.kind === "http")!;
@@ -85,7 +85,7 @@ test("the edges of the house: inputs, outputs, and dynamic targets kept as 'any 
   const ms = ["patterns.ts", "telegram.ts", "sun.ts", "doorbell.ts", "entrada.ts"].map(model);
   const es = edges(ms);
   const has = (from: string, to: string) => es.some((e) => e.from === from && e.to === to);
-  assert.ok(has("sun", "patterns") && has("doorbell", "patterns") && has("patterns", "device/luz-entrada"));
+  assert.ok(has("sun", "patterns") && has("doorbell", "patterns") && has("patterns", "device/porch-light"));
   assert.ok(has("patterns", "notifier") && has("patterns", "http:ping.example.com") && has("patterns", "mqtt:luz/state"));
   const dyn = es.filter((e) => e.owner === "telegram" && (e.to === DYNAMIC || e.from === DYNAMIC));
   assert.ok(dyn.length >= 1, "telegram calls whatever service a /command names");

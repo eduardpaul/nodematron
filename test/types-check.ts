@@ -36,23 +36,23 @@ defineService({
     ctx.emit("finished", {});
 
     // ---- other services' commands: ids, names, arguments and results from their $meta
-    const r = await ctx.call("device/luz-entrada", "set", { state: "ON", brightness: 120 });
+    const r = await ctx.call("device/porch-light", "set", { state: "ON", brightness: 120 });
     const sent: Record<string, any> = r.sent;
     // @ts-expect-error a typo in the id
     await ctx.call("device/luz-entrda", "set", { state: "ON" });
     // @ts-expect-error no such command
-    await ctx.call("device/luz-entrada", "toggle");
+    await ctx.call("device/porch-light", "toggle");
     // @ts-expect-error not one of ON | OFF | TOGGLE
-    await ctx.call("device/luz-entrada", "set", { state: "MAYBE" });
+    await ctx.call("device/porch-light", "set", { state: "MAYBE" });
     // @ts-expect-error brightness is a number
-    await ctx.call("device/luz-entrada", "set", { brightness: "high" });
+    await ctx.call("device/porch-light", "set", { brightness: "high" });
     // @ts-expect-error not an argument of set
-    await ctx.call("device/luz-entrada", "set", { colour: "red" });
+    await ctx.call("device/porch-light", "set", { colour: "red" });
     await ctx.call("sun", "override", { dark: null });
     // @ts-expect-error dark is required
     await ctx.call("sun", "override");
     await ctx.call("luz", "auto");                              // no arguments: none needed
-    await ctx.call(String("device/luz-jardin") as any, "set", { anything: 1 }); // dynamic: opt out
+    await ctx.call(String("device/garden-light") as any, "set", { anything: 1 }); // dynamic: opt out
 
     // ---- streams typed from the source
     ctx.react(ctx.state$("sun").pipe(map((s) => s.dark)), (dark) => { const d: boolean = dark; });
@@ -61,16 +61,16 @@ defineService({
     ctx.react(ctx.event$("doorbell", "motion"), (e) => { const v: boolean = e.value; });
     // @ts-expect-error no such event
     ctx.event$("doorbell", "ring");
-    ctx.react(ctx.states$("device/+").pipe(filter((d) => d.id === "device/luz-entrada")), (d) => {
-      if (d.id === "device/luz-entrada") { const b: number | undefined = d.state.brightness; }
+    ctx.react(ctx.states$("device/+").pipe(filter((d) => d.id === "device/porch-light")), (d) => {
+      if (d.id === "device/porch-light") { const b: number | undefined = d.state.brightness; }
     });
     // a device's other fields are unknown until checked (devices report more than they describe)
     ctx.watch("device/+", (st) => { if (typeof st.battery === "number") Math.round(st.battery); });
     // @ts-expect-error no services under "devices/"
     ctx.states$("devices/+");
-    const lights: Providing<"light">[] = ["device/luz-entrada", "device/luz-jardin"];
+    const lights: Providing<"light">[] = ["device/porch-light", "device/garden-light"];
     // @ts-expect-error a smoke detector is not a light
-    const notLight: Providing<"light"> = "device/humo-cocina";
+    const notLight: Providing<"light"> = "device/kitchen-smoke";
   },
 });
 

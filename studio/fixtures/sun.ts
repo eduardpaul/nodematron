@@ -57,7 +57,7 @@ function update(ctx: Ctx) {
 }
 
 export default defineService({
-  id: "sun", kind: "service", title: "Sol", doc: "Whether it is dark at the house, and today's sun times. Computed locally from home's location.",
+  id: "sun", kind: "service", title: "Sun", doc: "Whether it is dark at the house, and today's sun times. Computed locally from home's location.",
   state: { dark: false, polar: null, sunrise: null, sunset: null, dawn: null, dusk: null, night: null, override: null },
   types: {
     polar: { type: "enum", values: ["day", "night"], nullable: true, doc: "the sun does not rise or set today" },
