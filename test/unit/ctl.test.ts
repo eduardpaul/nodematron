@@ -1,33 +1,68 @@
 // ctl, the terminal tool (tools/ctl.ts), against the in-memory broker: what each command shows,
 // its exit codes, and its errors.
-import { test, harness, assert, type Harness } from "../../runtime/testing.ts";
-import { defineService } from "../../runtime/host.ts";
+
 import { Bus } from "../../runtime/bus.ts";
+import { defineService } from "../../runtime/host.ts";
+import { assert, type Harness, harness, test } from "../../runtime/testing.ts";
 import { ctl, parseArgs, specText } from "../../tools/ctl.ts";
 
 const garden = defineService({
-  id: "garden", kind: "automation", title: "Luz del jardín", doc: "The doorbell lights the garden.",
+  id: "garden",
+  kind: "automation",
+  title: "Luz del jardín",
+  doc: "The doorbell lights the garden.",
   state: { on: false, zones: { front: { level: 1 } } },
-  settings: { minutes: { type: "number", min: 1, max: 60, default: 3, doc: "How long it stays on" } },
+  settings: {
+    minutes: { type: "number", min: 1, max: 60, default: 3, doc: "How long it stays on" },
+  },
   events: { switched: { doc: "on or off", payload: { on: { type: "boolean" } } } },
   commands: {
-    light: { doc: "On for a while", args: { on: { type: "boolean", required: true } }, run(ctx, { on }) {
-      ctx.setState({ on }); ctx.emit("switched", { on });
-      if (on) ctx.timer("off").in(ctx.settings.minutes * 60e3); else ctx.timer("off").cancel();
-      return on;
-    } },
+    light: {
+      doc: "On for a while",
+      args: { on: { type: "boolean", required: true } },
+      run(ctx, { on }) {
+        ctx.setState({ on });
+        ctx.emit("switched", { on });
+        if (on) ctx.timer("off").in(ctx.settings.minutes * 60e3);
+        else ctx.timer("off").cancel();
+        return on;
+      },
+    },
   },
-  timers: { off(ctx) { ctx.setState({ on: false }); } },
-  setup(ctx) { ctx.on("mqtt:hap/doorbell/event/press", () => { ctx.setState({ on: true }); ctx.timer("off").in(60e3); }); },
+  timers: {
+    off(ctx) {
+      ctx.setState({ on: false });
+    },
+  },
+  setup(ctx) {
+    ctx.on("mqtt:hap/doorbell/event/press", () => {
+      ctx.setState({ on: true });
+      ctx.timer("off").in(60e3);
+    });
+  },
 });
 
 /** Runs `ctl …` while virtual time moves (like t.call): its exit code and what it printed. */
 async function run(t: Harness, ...argv: string[]) {
   const bus = await Bus.connect(`memory://${t.broker.name}`, t.root, "ctl");
   const lines: string[] = [];
-  let code: number | undefined, err: any, done = false;
-  ctl(bus, t.root, argv, (l) => lines.push(l)).then((c) => { code = c; done = true; }, (e) => { err = e; done = true; });
-  for (let i = 0; i < 600 && !done; i++) { await t.settle(); if (!done) await t.advance(100); }
+  let code: number | undefined,
+    err: any,
+    done = false;
+  ctl(bus, t.root, argv, (l) => lines.push(l)).then(
+    (c) => {
+      code = c;
+      done = true;
+    },
+    (e) => {
+      err = e;
+      done = true;
+    },
+  );
+  for (let i = 0; i < 600 && !done; i++) {
+    await t.settle();
+    if (!done) await t.advance(100);
+  }
   if (err) throw err;
   return { code, out: lines.join("\n") };
 }
@@ -103,15 +138,18 @@ test("ctl watch <id>: its messages and its inputs, who sent each and what caused
   const lines: string[] = [];
   const done = ctl(bus, t.root, ["watch", "garden", "--for", "10s"], (l) => lines.push(l));
   await t.settle();
-  await t.publish("hap/doorbell/event/press", "1");    // a foreign message: no x-id
+  await t.publish("hap/doorbell/event/press", "1"); // a foreign message: no x-id
   await t.call("garden", "light", { on: false });
-  await t.emit("other", "noise");                        // not garden's: not shown
+  await t.emit("other", "noise"); // not garden's: not shown
   await t.advance("10s");
   assert.equal(await done, 0);
   const text = lines.join("\n");
   assert.match(text, /^watching garden for 10s/);
   assert.match(text, /outside +hap\/doorbell\/event\/press  1/);
-  assert.match(text, /garden +garden\/state  \{"on":true.*← hap\/doorbell\/event\/press \(outside\)/);
+  assert.match(
+    text,
+    /garden +garden\/state  \{"on":true.*← hap\/doorbell\/event\/press \(outside\)/,
+  );
   assert.match(text, /garden +garden\/state  \{"on":false.*← garden\/cmd\/light/);
   assert.match(text, /garden +\$reply  \{"ok":true,"value":false\}  ← garden\/cmd\/light/);
   assert.doesNotMatch(text, /noise|\$meta/);
@@ -153,7 +191,12 @@ test("ctl: unknown commands print the usage with exit 2; why without the trace s
 });
 
 test("ctl's helpers: arguments as k=v or JSON, specs in short", () => {
-  assert.deepEqual(parseArgs(["minutes=5", "name=tele", "on=true", "list=[1,2]"]), { minutes: 5, name: "tele", on: true, list: [1, 2] });
+  assert.deepEqual(parseArgs(["minutes=5", "name=tele", "on=true", "list=[1,2]"]), {
+    minutes: 5,
+    name: "tele",
+    on: true,
+    list: [1, 2],
+  });
   assert.deepEqual(parseArgs(['{"a":{"b":1}}']), { a: { b: 1 } });
   assert.deepEqual(parseArgs([]), {});
   assert.throws(() => parseArgs(["minutes"]), /give k=v pairs/);
@@ -164,18 +207,31 @@ test("ctl's helpers: arguments as k=v or JSON, specs in short", () => {
 
 test("ctl health: a failing watchdog makes the service unhealthy, with its problem, failures/limit and restarts", async () => {
   const link = { ok: true as boolean | string };
-  const t = await harness({ services: [defineService({ id: "link", state: {},
-    watchdogs: { session: { doc: "The session answers", check: () => link.ok } } })] });
+  const t = await harness({
+    services: [
+      defineService({
+        id: "link",
+        state: {},
+        watchdogs: { session: { doc: "The session answers", check: () => link.ok } },
+      }),
+    ],
+  });
   await t.advance("2m");
   const fine = await run(t, "health");
   assert.equal(fine.code, 0);
   assert.match(fine.out, /^✓ link +online/m);
   assert.doesNotMatch(fine.out, /watchdog/);
-  assert.match((await run(t, "describe", "link")).out, /watchdogs\n  session  checked every 1m 0s, restart after 2 failures, at most every 10m 0s  The session answers/);
+  assert.match(
+    (await run(t, "describe", "link")).out,
+    /watchdogs\n  session  checked every 1m 0s, restart after 2 failures, at most every 10m 0s  The session answers/,
+  );
   link.ok = "3 mensajes esperando";
   await t.advance("62s");
   const bad = await run(t, "health");
   assert.equal(bad.code, 1);
   assert.match(bad.out, /^! link +online/m);
-  assert.match(bad.out, /^    watchdog session: 3 mensajes esperando \(failures 1\/2\), restarts 0$/m);
+  assert.match(
+    bad.out,
+    /^    watchdog session: 3 mensajes esperando \(failures 1\/2\), restarts 0$/m,
+  );
 });

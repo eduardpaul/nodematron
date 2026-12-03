@@ -9,12 +9,22 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 function readTrim(path: string): string | undefined {
-  try { return readFileSync(path, "utf8").trim(); } catch { return undefined; }
+  try {
+    return readFileSync(path, "utf8").trim();
+  } catch {
+    return undefined;
+  }
 }
 
-export function secret(name: string, env: Record<string, string | undefined> = process.env): string | undefined {
+export function secret(
+  name: string,
+  env: Record<string, string | undefined> = process.env,
+): string | undefined {
   if (env[name]) return env[name]!.trim();
-  if (env[`${name}_FILE`]) { const v = readTrim(env[`${name}_FILE`]!); if (v) return v; }
+  if (env[`${name}_FILE`]) {
+    const v = readTrim(env[`${name}_FILE`]!);
+    if (v) return v;
+  }
   const dir = env.SECRETS_DIR || env.CREDENTIALS_DIRECTORY;
   if (dir) return readTrim(join(dir, name)) ?? readTrim(join(dir, name.toLowerCase()));
   return undefined;

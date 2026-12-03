@@ -18,21 +18,30 @@
 //   never thrown at the process; onConnect() hooks run after every (re)connection.
 // - Dry run (dryRun = true): messages outside the root are logged instead of sent, so a
 //   runtime can shadow the house without touching a device.
+
+import { AsyncLocalStorage } from "node:async_hooks";
+import { randomUUID } from "node:crypto";
 import mqtt from "mqtt";
 import mqttPacket from "mqtt-packet";
-import { randomUUID } from "node:crypto";
-import { AsyncLocalStorage } from "node:async_hooks";
-import { MemoryBroker } from "./memory-broker.ts";
-import { matches } from "./match.ts";
 import { logger } from "./log.ts";
+import { matches } from "./match.ts";
+import { MemoryBroker } from "./memory-broker.ts";
 import { secret } from "./secrets.ts";
+
 export { matches } from "./match.ts";
 
 // mqtt-packet builds 65,536 Buffers for packet ids on its first write: 8-13 MB for nothing.
 mqttPacket.writeToStream.cacheNumbers = false;
 
 export type Props = Record<string, string>;
-export type Msg = { topic: string; payload: any; text: string; retain: boolean; props: Props; packet: any };
+export type Msg = {
+  topic: string;
+  payload: any;
+  text: string;
+  retain: boolean;
+  props: Props;
+  packet: any;
+};
 /** What caused the code that runs now; chain: services waiting, in a call, for this turn's answer. */
 export type Cause = { id: string; src?: string; chain?: string[]; by?: string; via?: string };
 type Handler = { filter: string; fn: (m: Msg) => void };
@@ -45,7 +54,11 @@ export const newId = () => `${Date.now().toString(36)}-${proc}${(++seq).toString
 function decode(buf: Buffer): { payload: any; text: string } {
   const text = buf.toString();
   if (text === "") return { payload: null, text };
-  try { return { payload: JSON.parse(text), text }; } catch { return { payload: text, text }; }
+  try {
+    return { payload: JSON.parse(text), text };
+  } catch {
+    return { payload: text, text };
+  }
 }
 
 const log = logger("bus");
@@ -83,51 +96,93 @@ export class Bus {
   delivering = 0;
   deliver(cause: Cause, fn: () => void) {
     this.delivering++;
-    try { causeStore.run(cause, fn); } finally { this.delivering--; }
+    try {
+      causeStore.run(cause, fn);
+    } finally {
+      this.delivering--;
+    }
   }
 
   /** Connects (memory://name for the in-memory test broker). Retries until the broker answers. */
-  static async connect(url: string, root: string, name: string, will?: { topic: string; payload: string }, opts: { clientId?: string } & BrokerLogin = {}): Promise<Bus> {
+  static async connect(
+    url: string,
+    root: string,
+    name: string,
+    will?: { topic: string; payload: string },
+    opts: { clientId?: string } & BrokerLogin = {},
+  ): Promise<Bus> {
     const b = new Bus();
     const login = { ...brokerLogin(), ...opts };
     const shown = redact(url);
     b.root = root;
     b.clientId = opts.clientId || `${name}-${randomUUID().slice(0, 8)}`;
     b.replyTopic = `${root}/$reply/${b.clientId}`;
-    const willOpt = will ? { topic: will.topic, payload: Buffer.from(will.payload), retain: true, qos: 1 as const } : undefined;
+    const willOpt = will
+      ? { topic: will.topic, payload: Buffer.from(will.payload), retain: true, qos: 1 as const }
+      : undefined;
     if (url.startsWith("memory://")) {
-      b.client = MemoryBroker.get(url.slice("memory://".length)).connect({ clientId: b.clientId, will: willOpt });
+      b.client = MemoryBroker.get(url.slice("memory://".length)).connect({
+        clientId: b.clientId,
+        will: willOpt,
+      });
     } else {
-      b.client = mqtt.connect(url, { protocolVersion: 5, clientId: b.clientId, clean: true, reconnectPeriod: 1000, connectTimeout: 5000, will: willOpt,
-        ...(login.username ? { username: login.username, password: login.password } : {}) });
+      b.client = mqtt.connect(url, {
+        protocolVersion: 5,
+        clientId: b.clientId,
+        clean: true,
+        reconnectPeriod: 1000,
+        connectTimeout: 5000,
+        will: willOpt,
+        ...(login.username ? { username: login.username, password: login.password } : {}),
+      });
     }
     // An 'error' with no listener would be thrown by the EventEmitter and kill the process.
     let lastError = "";
     b.client.on("error", (e: any) => {
       const text = e?.message || String(e);
-      if (text !== lastError) log.warn(`${shown}: ${text}${b.connected ? "" : " (retrying every second)"}`);
+      if (text !== lastError)
+        log.warn(`${shown}: ${text}${b.connected ? "" : " (retrying every second)"}`);
       lastError = text;
     });
-    b.client.on("offline", () => { if (b.connected) log.warn(`${shown}: connection lost, reconnecting`); b.connected = false; });
-    b.client.on("close", () => { b.connected = false; });
-    b.client.on("message", (topic: string, buf: Buffer, packet: any) => b.dispatch(topic, buf, packet));
+    b.client.on("offline", () => {
+      if (b.connected) log.warn(`${shown}: connection lost, reconnecting`);
+      b.connected = false;
+    });
+    b.client.on("close", () => {
+      b.connected = false;
+    });
+    b.client.on("message", (topic: string, buf: Buffer, packet: any) =>
+      b.dispatch(topic, buf, packet),
+    );
     // No Nagle: commands are small request/reply packets.
     const nodelay = () => b.client.stream?.setNoDelay?.(true);
     let first = true;
-    await new Promise<void>((resolve) => b.client.on("connect", () => {
-      nodelay();
-      b.connected = true;
-      if (!first) log.info(`${shown}: reconnected`);
-      lastError = "";
-      for (const h of b.connectHooks) try { h(); } catch (e) { log.error("onConnect:", e); }
-      if (first) { first = false; resolve(); }
-    }));
+    await new Promise<void>((resolve) =>
+      b.client.on("connect", () => {
+        nodelay();
+        b.connected = true;
+        if (!first) log.info(`${shown}: reconnected`);
+        lastError = "";
+        for (const h of b.connectHooks)
+          try {
+            h();
+          } catch (e) {
+            log.error("onConnect:", e);
+          }
+        if (first) {
+          first = false;
+          resolve();
+        }
+      }),
+    );
     b.subscribeBroker(b.replyTopic, undefined);
     return b;
   }
 
   /** Runs after every reconnection (not the first connection). */
-  onConnect(fn: () => void) { this.connectHooks.push(fn); }
+  onConnect(fn: () => void) {
+    this.connectHooks.push(fn);
+  }
 
   dispatch(topic: string, buf: Buffer, packet: any) {
     const { payload, text } = decode(buf);
@@ -138,33 +193,64 @@ export class Bus {
     if (!props["x-id"]) {
       // Foreign message (no x-id): its copies (one per matching subscription) arrive back to
       // back; give them the same id so the trace can follow it.
-      const key = `${topic}\0${text}`, now = Date.now();
-      if (this.lastExt && this.lastExt.key === key && now - this.lastExt.at < 100) props["x-id"] = this.lastExt.id;
-      else { props["x-id"] = `ext-${newId()}`; this.lastExt = { key, at: now, id: props["x-id"] }; }
+      const key = `${topic}\0${text}`,
+        now = Date.now();
+      if (this.lastExt && this.lastExt.key === key && now - this.lastExt.at < 100)
+        props["x-id"] = this.lastExt.id;
+      else {
+        props["x-id"] = `ext-${newId()}`;
+        this.lastExt = { key, at: now, id: props["x-id"] };
+      }
     }
     if (topic === this.replyTopic) {
       const corr = packet.properties?.correlationData?.toString();
       const done = corr && this.pending.get(corr);
-      if (done) { this.pending.delete(corr); done(m); }
+      if (done) {
+        this.pending.delete(corr);
+        done(m);
+      }
       return;
     }
-    if (m.retain) { if (text === "") this.retained.delete(topic); else this.retained.set(topic, m); }
-    const cause: Cause = { id: props["x-id"], src: props["x-src"], ...(props["x-chain"] ? { chain: props["x-chain"].split(",") } : {}),
-      ...(props["x-by"] ? { by: props["x-by"] } : {}), ...(props["x-via"] ? { via: props["x-via"] } : {}) };
+    if (m.retain) {
+      if (text === "") this.retained.delete(topic);
+      else this.retained.set(topic, m);
+    }
+    const cause: Cause = {
+      id: props["x-id"],
+      src: props["x-src"],
+      ...(props["x-chain"] ? { chain: props["x-chain"].split(",") } : {}),
+      ...(props["x-by"] ? { by: props["x-by"] } : {}),
+      ...(props["x-via"] ? { via: props["x-via"] } : {}),
+    };
     const sid = packet.properties?.subscriptionIdentifier;
     const ids = sid === undefined ? null : new Set(Array.isArray(sid) ? sid : [sid]);
     for (const h of this.handlers.slice()) {
       if (!(ids ? ids.has(this.subIds.get(h.filter)!) : matches(h.filter, topic))) continue;
-      try { this.deliver(cause, () => h.fn(m)); } catch (e) { log.error(`handler of ${h.filter} threw on ${topic}:`, e); }
+      try {
+        this.deliver(cause, () => h.fn(m));
+      } catch (e) {
+        log.error(`handler of ${h.filter} threw on ${topic}:`, e);
+      }
     }
   }
 
   private subscribeBroker(filter: string, id: number | undefined) {
     // rap: keep the retain flag on live messages too, so the cache stays exact
-    this.client.subscribe(filter, { qos: 1, rap: true, ...(id !== undefined ? { properties: { subscriptionIdentifier: id } } : {}) }, (err: any, granted: any[]) => {
-      if (err) log.error(`subscribe ${filter}: ${err.message || err}`);
-      else for (const g of granted || []) if (g.qos >= 128) log.error(`subscribe ${filter}: refused by the broker (code ${g.qos}; an ACL?)`);
-    });
+    this.client.subscribe(
+      filter,
+      {
+        qos: 1,
+        rap: true,
+        ...(id !== undefined ? { properties: { subscriptionIdentifier: id } } : {}),
+      },
+      (err: any, granted: any[]) => {
+        if (err) log.error(`subscribe ${filter}: ${err.message || err}`);
+        else
+          for (const g of granted || [])
+            if (g.qos >= 128)
+              log.error(`subscribe ${filter}: refused by the broker (code ${g.qos}; an ACL?)`);
+      },
+    );
   }
 
   subscribe(filter: string, fn: (m: Msg) => void): () => void {
@@ -177,10 +263,16 @@ export class Bus {
       this.subIds.set(filter, id);
       this.subscribeBroker(filter, id);
     } else {
-      for (const [t, m] of this.retained) if (matches(filter, t)) queueMicrotask(() => {
-        if (!this.handlers.includes(h)) return;
-        try { this.deliver({ id: m.props["x-id"], src: m.props["x-src"] }, () => fn(m)); } catch (e) { log.error(`handler of ${filter} threw on ${t}:`, e); }
-      });
+      for (const [t, m] of this.retained)
+        if (matches(filter, t))
+          queueMicrotask(() => {
+            if (!this.handlers.includes(h)) return;
+            try {
+              this.deliver({ id: m.props["x-id"], src: m.props["x-src"] }, () => fn(m));
+            } catch (e) {
+              log.error(`handler of ${filter} threw on ${t}:`, e);
+            }
+          });
     }
     let done = false;
     return () => {
@@ -189,13 +281,22 @@ export class Bus {
       const i = this.handlers.indexOf(h);
       if (i >= 0) this.handlers.splice(i, 1);
       const left = (this.refs.get(filter) || 1) - 1;
-      if (left > 0) { this.refs.set(filter, left); return; }
-      this.refs.delete(filter); this.subIds.delete(filter); this.client.unsubscribe(filter);
+      if (left > 0) {
+        this.refs.set(filter, left);
+        return;
+      }
+      this.refs.delete(filter);
+      this.subIds.delete(filter);
+      this.client.unsubscribe(filter);
       // values nobody receives any more would go stale: forget them
       for (const t of [...this.retained.keys()]) {
         if (!matches(filter, t)) continue;
         let covered = false;
-        for (const f of this.refs.keys()) if (matches(f, t)) { covered = true; break; }
+        for (const f of this.refs.keys())
+          if (matches(f, t)) {
+            covered = true;
+            break;
+          }
         if (!covered) this.retained.delete(t);
       }
     };
@@ -204,41 +305,87 @@ export class Bus {
   async sync(): Promise<void> {
     const topic = `${this.root}/$sync/${this.clientId}/${++this.syncN}`;
     await new Promise<void>((resolve) => {
-      const slow = setTimeout(() => log.warn(`waiting for the broker (sync ${this.syncN})…`), 10000);
-      const off = this.subscribe(topic, () => { clearTimeout(slow); off(); resolve(); });
+      const slow = setTimeout(
+        () => log.warn(`waiting for the broker (sync ${this.syncN})…`),
+        10000,
+      );
+      const off = this.subscribe(topic, () => {
+        clearTimeout(slow);
+        off();
+        resolve();
+      });
       this.client.publish(topic, "1", { qos: 1 });
     });
   }
 
-  publish(topic: string, payload: any, opts: { retain?: boolean; qos?: 0 | 1; src?: string; props?: Props; extra?: any } = {}): string {
+  publish(
+    topic: string,
+    payload: any,
+    opts: { retain?: boolean; qos?: 0 | 1; src?: string; props?: Props; extra?: any } = {},
+  ): string {
     const id = newId();
     const cause = causeStore.getStore();
-    const userProperties: Props = { "x-id": id, ...(opts.src ? { "x-src": opts.src } : {}), ...(opts.props || {}) };
+    const userProperties: Props = {
+      "x-id": id,
+      ...(opts.src ? { "x-src": opts.src } : {}),
+      ...(opts.props || {}),
+    };
     if (cause) userProperties["x-cause"] = cause.id;
-    const body = payload === null || payload === undefined ? "" : typeof payload === "string" || Buffer.isBuffer(payload) ? payload : JSON.stringify(payload);
+    const body =
+      payload === null || payload === undefined
+        ? ""
+        : typeof payload === "string" || Buffer.isBuffer(payload)
+          ? payload
+          : JSON.stringify(payload);
     if (this.dryRun && !topic.startsWith(this.root + "/")) {
       log.info(`[dry run] ${topic} ${String(body).slice(0, 200)}`);
       return id;
     }
-    this.client.publish(topic, body, { qos: opts.qos ?? 1, retain: !!opts.retain, properties: { userProperties, ...(opts.extra || {}) } });
+    this.client.publish(topic, body, {
+      qos: opts.qos ?? 1,
+      retain: !!opts.retain,
+      properties: { userProperties, ...(opts.extra || {}) },
+    });
     return id;
   }
 
-  request(topic: string, payload: any, opts: { src?: string; props?: Props; timeoutMs?: number } = {}): Promise<Msg> {
+  request(
+    topic: string,
+    payload: any,
+    opts: { src?: string; props?: Props; timeoutMs?: number } = {},
+  ): Promise<Msg> {
     const corr = randomUUID();
     return new Promise((resolve, reject) => {
-      const t = setTimeout(() => { this.pending.delete(corr); reject(new Error(`no answer from ${topic} in ${((opts.timeoutMs ?? 10000) / 1000).toFixed(1)} s`)); }, opts.timeoutMs ?? 10000);
-      this.pending.set(corr, (m) => { clearTimeout(t); resolve(m); });
-      this.publish(topic, payload, { src: opts.src, props: opts.props,
-        extra: { responseTopic: this.replyTopic, correlationData: Buffer.from(corr) } });
+      const t = setTimeout(() => {
+        this.pending.delete(corr);
+        reject(
+          new Error(
+            `no answer from ${topic} in ${((opts.timeoutMs ?? 10000) / 1000).toFixed(1)} s`,
+          ),
+        );
+      }, opts.timeoutMs ?? 10000);
+      this.pending.set(corr, (m) => {
+        clearTimeout(t);
+        resolve(m);
+      });
+      this.publish(topic, payload, {
+        src: opts.src,
+        props: opts.props,
+        extra: { responseTopic: this.replyTopic, correlationData: Buffer.from(corr) },
+      });
     });
   }
 
   reply(to: Msg, body: any, src?: string) {
     const rt = to.packet.properties?.responseTopic;
     if (!rt) return;
-    this.publish(rt, body, { src, extra: { correlationData: to.packet.properties.correlationData } });
+    this.publish(rt, body, {
+      src,
+      extra: { correlationData: to.packet.properties.correlationData },
+    });
   }
 
-  async close() { await this.client.endAsync(); }
+  async close() {
+    await this.client.endAsync();
+  }
 }

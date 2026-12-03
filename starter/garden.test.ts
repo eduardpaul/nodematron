@@ -1,10 +1,13 @@
 // The garden light's tests: in memory, with a fake clock, a fake sun and a fake light.
 //   .tools/bun test/run.ts garden        (in the container: docker compose run --rm nodematron test garden)
-import { test, harness, assert } from "../runtime/testing.ts";
+import { assert, harness, test } from "../runtime/testing.ts";
 import garden from "./garden.ts";
 
 async function scene(o: { at?: string; dark?: boolean; settings?: Record<string, any> } = {}) {
-  const t = await harness({ at: o.at ?? "2026-12-02T17:00:00+01:00", settings: { garden: o.settings ?? {} } });
+  const t = await harness({
+    at: o.at ?? "2026-12-02T17:00:00+01:00",
+    settings: { garden: o.settings ?? {} },
+  });
   const sun = await t.fake({ id: "sun", state: { dark: o.dark ?? false } });
   const bulb = await t.device("garden-light", { state: "OFF" });
   await t.start(garden);

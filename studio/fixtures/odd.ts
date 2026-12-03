@@ -6,16 +6,32 @@ const DEFAULTS = { a: 1, b: 2 };
 const seen: string[] = [];
 let count = 0;
 
-function forgotten(ctx: any) { ctx.emit("lost"); }
+function forgotten(ctx: any) {
+  ctx.emit("lost");
+}
 
 export default defineService({
-  id: "odd", kind: "automation", title: "Odd",
+  id: "odd",
+  kind: "automation",
+  title: "Odd",
   state: { n: 0 },
   store: DEFAULTS,
   events: { lost: "never reached" },
   commands: {
-    poke: { doc: "Pokes", run(ctx: any) { ctx.frobnicate(); count++; seen.push("x"); } },
-    later: { doc: "Later", run(ctx) { setTimeout(() => ctx.setState({ n: 1 }), 10); } },
+    poke: {
+      doc: "Pokes",
+      run(ctx: any) {
+        ctx.frobnicate();
+        count++;
+        seen.push("x");
+      },
+    },
+    later: {
+      doc: "Later",
+      run(ctx) {
+        setTimeout(() => ctx.setState({ n: 1 }), 10);
+      },
+    },
   },
   setup(ctx) {
     const topic = String(Date.now() % 2);
@@ -24,4 +40,6 @@ export default defineService({
   },
 });
 
-function onX() { /* not reachable with a ctx */ }
+function onX() {
+  /* not reachable with a ctx */
+}

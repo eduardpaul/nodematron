@@ -18,39 +18,67 @@ function L(ctx: Ctx): Local {
     locals.set(ctx, (l = local));
     // any stream of the service completes when it stops: its own state is always there
     ctx.state$(ctx.id as any).subscribe({
-      complete: () => { local.alive = false; for (const f of local.onEnd.splice(0)) { try { f(); } catch {} } },
+      complete: () => {
+        local.alive = false;
+        for (const f of local.onEnd.splice(0)) {
+          try {
+            f();
+          } catch {}
+        }
+      },
     });
   }
   return l;
 }
 
 /** Kept for services that call it in setup (casa, alfred): starts watching the service's end. */
-export function useTurns(ctx: Ctx) { L(ctx); }
+export function useTurns(ctx: Ctx) {
+  L(ctx);
+}
 
 export type Outcome<T> = { ok: true; value: T } | { ok: false; error: any };
 
 /** Lets `work` run outside the turn; `then` gets its outcome in a turn of its own. */
 export function background<T>(ctx: Ctx, work: Promise<T>, then: (r: Outcome<T>) => any) {
-  const back = (r: Outcome<T>) => { if (alive(ctx)) ctx.run(() => then(r)).catch(() => {}); };
-  work.then((value) => back({ ok: true, value }), (error) => back({ ok: false, error }));
+  const back = (r: Outcome<T>) => {
+    if (alive(ctx)) ctx.run(() => then(r)).catch(() => {});
+  };
+  work.then(
+    (value) => back({ ok: true, value }),
+    (error) => back({ ok: false, error }),
+  );
 }
 
 /** False once the service has stopped (or died). */
-export function alive(ctx: Ctx) { return L(ctx).alive; }
+export function alive(ctx: Ctx) {
+  return L(ctx).alive;
+}
 
 /** fn runs when the service stops or dies; the result takes it back. */
 export function onEnd(ctx: Ctx, fn: () => void): () => void {
   const l = L(ctx);
-  if (!l.alive) { fn(); return () => {}; }
+  if (!l.alive) {
+    fn();
+    return () => {};
+  }
   l.onEnd.push(fn);
-  return () => { const i = l.onEnd.indexOf(fn); if (i >= 0) l.onEnd.splice(i, 1); };
+  return () => {
+    const i = l.onEnd.indexOf(fn);
+    if (i >= 0) l.onEnd.splice(i, 1);
+  };
 }
 
 /** A pause that ends early (resolving false) if the service stops. */
 export function sleep(ctx: Ctx, ms: number): Promise<boolean> {
   return new Promise((resolve) => {
     if (!alive(ctx)) return resolve(false);
-    const off = onEnd(ctx, () => { clearTimeout(t); resolve(false); });
-    const t = setTimeout(() => { off(); resolve(alive(ctx)); }, ms);
+    const off = onEnd(ctx, () => {
+      clearTimeout(t);
+      resolve(false);
+    });
+    const t = setTimeout(() => {
+      off();
+      resolve(alive(ctx));
+    }, ms);
   });
 }

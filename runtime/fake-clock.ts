@@ -11,25 +11,52 @@
 import { causeStore } from "./bus.ts";
 
 const real = {
-  setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout,
-  setInterval: globalThis.setInterval, clearInterval: globalThis.clearInterval,
-  setImmediate: globalThis.setImmediate, Date: globalThis.Date, perfNow: performance.now.bind(performance),
+  setTimeout: globalThis.setTimeout,
+  clearTimeout: globalThis.clearTimeout,
+  setInterval: globalThis.setInterval,
+  clearInterval: globalThis.clearInterval,
+  setImmediate: globalThis.setImmediate,
+  Date: globalThis.Date,
+  perfNow: performance.now.bind(performance),
 };
 export const realTimers = real;
 
-type T = { id: number; at: number; fn: (...a: any[]) => any; args: any[]; every?: number; cause: any };
+type T = {
+  id: number;
+  at: number;
+  fn: (...a: any[]) => any;
+  args: any[];
+  every?: number;
+  cause: any;
+};
 
 class Handle {
   id: number;
-  constructor(id: number) { this.id = id; }
-  ref() { return this; } unref() { return this; } hasRef() { return true; } refresh() { return this; }
-  [Symbol.toPrimitive]() { return this.id; }
+  constructor(id: number) {
+    this.id = id;
+  }
+  ref() {
+    return this;
+  }
+  unref() {
+    return this;
+  }
+  hasRef() {
+    return true;
+  }
+  refresh() {
+    return this;
+  }
+  [Symbol.toPrimitive]() {
+    return this.id;
+  }
 }
 
 export function parseDuration(d: number | string): number {
   if (typeof d === "number") return d;
   const m = /^(\d+(?:\.\d+)?)\s*(ms|s|m|min|h|d)$/.exec(d.trim());
-  if (!m) throw new Error(`duration "${d}": use a number of ms or e.g. "500ms", "30s", "5m", "2h", "1d"`);
+  if (!m)
+    throw new Error(`duration "${d}": use a number of ms or e.g. "500ms", "30s", "5m", "2h", "1d"`);
   return +m[1] * { ms: 1, s: 1000, m: 60e3, min: 60e3, h: 3600e3, d: 86400e3 }[m[2] as "ms"];
 }
 
@@ -52,10 +79,19 @@ export class FakeClock {
     if (typeof fn !== "function") throw new TypeError("callback must be a function");
     const id = this.nextId++;
     const d = Math.max(0, Number(ms) || 0);
-    this.timers.set(id, { id, at: this.now + d, fn, args, every: every !== undefined ? Math.max(1, d) : undefined, cause: causeStore.getStore() });
+    this.timers.set(id, {
+      id,
+      at: this.now + d,
+      fn,
+      args,
+      every: every !== undefined ? Math.max(1, d) : undefined,
+      cause: causeStore.getStore(),
+    });
     return new Handle(id);
   }
-  private clear(h: any) { if (h !== undefined && h !== null) this.timers.delete(typeof h === "object" ? h.id : Number(h)); }
+  private clear(h: any) {
+    if (h !== undefined && h !== null) this.timers.delete(typeof h === "object" ? h.id : Number(h));
+  }
 
   install() {
     if (this.installed) return this;
@@ -67,8 +103,13 @@ export class FakeClock {
     g.clearInterval = (h: any) => self.clear(h);
     const RealDate = real.Date;
     class FakeDate extends RealDate {
-      constructor(...a: any[]) { if (a.length === 0) super(self.now); else super(...(a as [any])); }
-      static now() { return self.now; }
+      constructor(...a: any[]) {
+        if (a.length === 0) super(self.now);
+        else super(...(a as [any]));
+      }
+      static now() {
+        return self.now;
+      }
     }
     g.Date = FakeDate;
     (performance as any).now = () => self.now - self.mono0;
@@ -79,8 +120,10 @@ export class FakeClock {
   uninstall() {
     if (!this.installed) return;
     const g: any = globalThis;
-    g.setTimeout = real.setTimeout; g.clearTimeout = real.clearTimeout;
-    g.setInterval = real.setInterval; g.clearInterval = real.clearInterval;
+    g.setTimeout = real.setTimeout;
+    g.clearTimeout = real.clearTimeout;
+    g.setInterval = real.setInterval;
+    g.clearInterval = real.clearInterval;
     g.Date = real.Date;
     (performance as any).now = real.perfNow;
     this.timers.clear();
@@ -88,13 +131,20 @@ export class FakeClock {
   }
 
   private runOne(t: T) {
-    if (t.every !== undefined) t.at += t.every; else this.timers.delete(t.id);
-    try { causeStore.run(t.cause, () => t.fn(...t.args)); } catch (e) { this.errors.push(e); }
+    if (t.every !== undefined) t.at += t.every;
+    else this.timers.delete(t.id);
+    try {
+      causeStore.run(t.cause, () => t.fn(...t.args));
+    } catch (e) {
+      this.errors.push(e);
+    }
   }
 
   private due(limit: number): T | undefined {
     let best: T | undefined;
-    for (const t of this.timers.values()) if (t.at <= limit && (!best || t.at < best.at || (t.at === best.at && t.id < best.id))) best = t;
+    for (const t of this.timers.values())
+      if (t.at <= limit && (!best || t.at < best.at || (t.at === best.at && t.id < best.id)))
+        best = t;
     return best;
   }
 
@@ -126,15 +176,21 @@ export class FakeClock {
   /** Moves to a wall-clock time (ISO string or ms), running the timers on the way. */
   async advanceTo(when: number | string) {
     const at = typeof when === "number" ? when : new real.Date(when).getTime();
-    if (at < this.now) throw new Error(`advanceTo: ${new real.Date(at).toISOString()} is in the past`);
+    if (at < this.now)
+      throw new Error(`advanceTo: ${new real.Date(at).toISOString()} is in the past`);
     await this.advance(at - this.now);
   }
 
   /** The wall clock jumps (NTP, a wrong RTC) without time passing: timers stay where they were. */
   jump(ms: number) {
-    this.now += ms; this.mono0 += ms;
+    this.now += ms;
+    this.mono0 += ms;
     for (const t of this.timers.values()) t.at += ms; // they run on the monotonic clock
   }
 
-  pending() { return [...this.timers.values()].map((t) => ({ in: t.at - this.now, every: t.every })).sort((a, b) => a.in - b.in); }
+  pending() {
+    return [...this.timers.values()]
+      .map((t) => ({ in: t.at - this.now, every: t.every }))
+      .sort((a, b) => a.in - b.in);
+  }
 }

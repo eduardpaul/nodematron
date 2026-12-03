@@ -10,6 +10,8 @@ missing).
 | Re-test on every save | `npm run test:watch -- garden` |
 | Test everything | `npm test` (on Node 26: `npm run test:node`) |
 | Typecheck | `npm run typecheck`; your services: `npm run types && npx tsc -p services` |
+| Format and lint | `npm run fix` (writes); `npm run lint` (checks only, as CI does) |
+| Everything CI checks | `npm run check` |
 | Run live | `npm run broker`, then `npm run dev` |
 | Inspect | `npm run ctl -- describe garden` |
 
@@ -27,7 +29,20 @@ npm test -- .run/scratch.test.ts  # one file anywhere
 
 It exits 1 when a test fails or when nothing matches. `test.only` and `test.skip` work. Run the
 suite on Node too before you finish: the code stays runtime-neutral. CI
-(`.github/workflows/ci.yml`) runs the tests and the typechecks on every push and builds the image.
+(`.github/workflows/ci.yml`) runs Biome, the tests and the typechecks on every push and builds the
+image.
+
+## Format and lint
+
+```sh
+npm run fix                              # format, sort imports, apply safe lint fixes
+npm run lint                             # the same, checking only: exits 1 on a difference
+```
+
+Biome (`biome.jsonc`) formats TypeScript, JavaScript, JSON and CSS, and covers a services directory
+at the top level too; `.editorconfig` covers the rest (Markdown, YAML, shell). In VS Code, the
+recommended Biome extension formats on save (`.vscode/settings.json`). A rule that is wrong for one
+line: `// biome-ignore lint/<group>/<rule>: <why>`.
 
 ## Read a failing test
 

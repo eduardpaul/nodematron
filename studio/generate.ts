@@ -36,34 +36,52 @@ export function templateCode(id: string, title: string, runtimeImport = "../runt
   ].join("\n");
 }
 
-export type Action = { call: string; command: string; args?: Record<string, any> } | { notify: string };
+export type Action =
+  | { call: string; command: string; args?: Record<string, any> }
+  | { notify: string };
 export type Rule = {
-  id: string; title: string; doc?: string;
-  when: { event: string } | { state: string; field: string; becomes: any } | { mqtt: string } | { everySeconds: number };
+  id: string;
+  title: string;
+  doc?: string;
+  when:
+    | { event: string }
+    | { state: string; field: string; becomes: any }
+    | { mqtt: string }
+    | { everySeconds: number };
   only?: { service: string; field: string; is: any }[];
   then: Action[];
   after?: { seconds: number; then: Action[] };
 };
 
 const q = JSON.stringify;
-const action = (a: Action) => ("notify" in a ? `await ctx.notify(${q(a.notify)});` : `await ctx.call(${q(a.call)}, ${q(a.command)}${a.args && Object.keys(a.args).length ? `, ${toCode(a.args)}` : ""});`);
+const action = (a: Action) =>
+  "notify" in a
+    ? `await ctx.notify(${q(a.notify)});`
+    : `await ctx.call(${q(a.call)}, ${q(a.command)}${a.args && Object.keys(a.args).length ? `, ${toCode(a.args)}` : ""});`;
 
 export function ruleToCode(r: Rule, runtimeImport = "../runtime"): string {
   const rx = new Set<string>();
   let source: string;
   const w = r.when as any;
-  if ("event" in w) { const i = w.event.lastIndexOf("/"); source = `ctx.event$(${q(w.event.slice(0, i))}, ${q(w.event.slice(i + 1))})`; }
-  else if ("state" in w) {
-    ["map", "distinctUntilChanged", "filter"].forEach((x) => rx.add(x));
+  if ("event" in w) {
+    const i = w.event.lastIndexOf("/");
+    source = `ctx.event$(${q(w.event.slice(0, i))}, ${q(w.event.slice(i + 1))})`;
+  } else if ("state" in w) {
+    for (const x of ["map", "distinctUntilChanged", "filter"]) rx.add(x);
     source = `ctx.state$(${q(w.state)}).pipe(\n  map((s) => s.${w.field}),\n  distinctUntilChanged(),\n  filter((v) => v === ${q(w.becomes)}))`;
+  } else if ("mqtt" in w) source = `ctx.mqtt$(${q(w.mqtt)})`;
+  else {
+    rx.add("interval");
+    source = `interval(${w.everySeconds * 1000})`;
   }
-  else if ("mqtt" in w) source = `ctx.mqtt$(${q(w.mqtt)})`;
-  else { rx.add("interval"); source = `interval(${w.everySeconds * 1000})`; }
 
   const body: string[] = [];
   (r.only || []).forEach((c, i) => {
     const v = `s${i || ""}`;
-    body.push(`const ${v} = await ctx.get(${q(c.service)});`, `if (${v}?.${c.field} !== ${q(c.is)}) return;`);
+    body.push(
+      `const ${v} = await ctx.get(${q(c.service)});`,
+      `if (${v}?.${c.field} !== ${q(c.is)}) return;`,
+    );
   });
   body.push(...r.then.map(action));
   if (r.after) body.push(`ctx.timer("after").in(ctx.store.seconds * 1000);`);
@@ -77,18 +95,19 @@ export function ruleToCode(r: Rule, runtimeImport = "../runtime"): string {
     `  id: ${q(r.id)}, kind: "automation", title: ${q(r.title)},`,
     ...(r.doc ? [`  doc: ${q(r.doc)},`] : []),
   ];
-  if (r.after) lines.push(
-    `  store: { seconds: ${r.after.seconds} },`,
-    `  commands: {`,
-    `    config: { doc: "Seconds until it undoes it", args: { seconds: { type: "number", min: 1, max: 86400, required: true } },`,
-    `      run(ctx, { seconds }) { ctx.setStore({ seconds }); return { seconds }; } },`,
-    `  },`,
-    `  timers: {`,
-    `    async after(ctx) {`,
-    ...r.after.then.map((a) => `      ${action(a)}`),
-    `    },`,
-    `  },`,
-  );
+  if (r.after)
+    lines.push(
+      `  store: { seconds: ${r.after.seconds} },`,
+      `  commands: {`,
+      `    config: { doc: "Seconds until it undoes it", args: { seconds: { type: "number", min: 1, max: 86400, required: true } },`,
+      `      run(ctx, { seconds }) { ctx.setStore({ seconds }); return { seconds }; } },`,
+      `  },`,
+      `  timers: {`,
+      `    async after(ctx) {`,
+      ...r.after.then.map((a) => `      ${action(a)}`),
+      `    },`,
+      `  },`,
+    );
   lines.push(
     `  setup(ctx) {`,
     `    ctx.react(${source.split("\n").join("\n    ")}, async () => {`,

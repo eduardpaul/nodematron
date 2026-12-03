@@ -3,13 +3,14 @@
 // with test/run.ts. (What hot reload does with its files: test/unit/runtime.test.ts.)
 // The directory is built in a temporary folder laid out like the image: the framework's runtime/
 // and integrations/ next to services/ (symlinks here), so `../runtime/host.ts` resolves.
-import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from "node:fs";
+
+import { spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { spawn } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { test, harness, assert } from "../../runtime/testing.ts";
 import { Host } from "../../runtime/host.ts";
+import { assert, harness, test } from "../../runtime/testing.ts";
 
 const REPO = fileURLToPath(new URL("../..", import.meta.url));
 
@@ -19,11 +20,21 @@ function makeApp() {
   symlinkSync(join(REPO, "integrations"), join(app, "integrations"), "dir");
   const dir = join(app, "services");
   const files: Record<string, string> = {
-    "package.json": JSON.stringify({ private: true, type: "module", dependencies: { greeting: "1.0.0" } }),
+    "package.json": JSON.stringify({
+      private: true,
+      type: "module",
+      dependencies: { greeting: "1.0.0" },
+    }),
     // an npm package of the directory's own (as `bun add greeting` would leave it)
-    "node_modules/greeting/package.json": JSON.stringify({ name: "greeting", version: "1.0.0", type: "module", exports: "./index.js" }),
+    "node_modules/greeting/package.json": JSON.stringify({
+      name: "greeting",
+      version: "1.0.0",
+      type: "module",
+      exports: "./index.js",
+    }),
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the file's source, with a template literal
     "node_modules/greeting/index.js": "export const greet = (name) => `hola, ${name}`;\n",
-    "lib/words.ts": "export const WHO = \"mundo\";\n",
+    "lib/words.ts": 'export const WHO = "mundo";\n',
     "hello.ts": [
       'import { defineService } from "../runtime/host.ts";',
       'import { greet } from "greeting";',
@@ -66,18 +77,30 @@ test("a services directory outside the repo runs: its own npm package, a helper,
     // one framework: the directory's ../runtime/host.ts is the module the runtime runs
     const mod = await import(pathToFileURL(join(dir, "hello.ts")).href);
     assert.equal(mod.Host, Host);
-  } finally { done(); }
+  } finally {
+    done();
+  }
 });
 
 test("test/run.ts runs the tests of a directory outside the repo", async () => {
   const { dir, done } = makeApp();
   try {
-    const p = spawn(process.execPath, [join(REPO, "test/run.ts"), join(dir, "hello.test.ts")], { cwd: REPO, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, TEST_TIMELINE: "0" } });
+    const p = spawn(process.execPath, [join(REPO, "test/run.ts"), join(dir, "hello.test.ts")], {
+      cwd: REPO,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { ...process.env, TEST_TIMELINE: "0" },
+    });
     let out = "";
-    p.stdout!.on("data", (d) => { out += d; });
-    p.stderr!.on("data", (d) => { out += d; });
+    p.stdout!.on("data", (d) => {
+      out += d;
+    });
+    p.stderr!.on("data", (d) => {
+      out += d;
+    });
     const code = await new Promise<number | null>((res) => p.on("close", res));
     assert.equal(code, 0, out);
     assert.match(out, /1 passed, 0 failed/);
-  } finally { done(); }
+  } finally {
+    done();
+  }
 });

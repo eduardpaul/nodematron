@@ -24,6 +24,7 @@
     "rxjs": "^7.8.2"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.10",
     "@types/node": "^26.6.11",
     "monaco-editor": "^0.58.0",
     "oxc-parser": "^0.161.0",
@@ -36,7 +37,9 @@
     "test:node": "node test/run.ts",
     "test:watch": ".tools/bun test/run.ts --watch",
     "typecheck": "tsc -p . && tsc -p starter",
-    "check": "tsc -p . && tsc -p starter && .tools/bun test/run.ts",
+    "lint": "biome check .",
+    "fix": "biome check --write .",
+    "check": "biome check . && tsc -p . && tsc -p starter && .tools/bun test/run.ts",
     "types": ".tools/bun tools/gen-types.ts services",
     "types:test": ".tools/bun tools/gen-types.ts test/types test/services.d.ts testdata/bridge-devices.json",
     "broker": "docker run -d --name nodematron-broker -p 127.0.0.1:${BROKER_PORT:-18830}:1883 -v \"$(pwd)/broker/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro\" eclipse-mosquitto:2",

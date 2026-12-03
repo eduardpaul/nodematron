@@ -32,7 +32,9 @@ export function hold<K extends PropertyKey>(h: Ends<K>, key: K, until: number): 
 }
 
 /** Ends `key` now (a rule that stops counting: paused, cancelled). */
-export function release<K extends PropertyKey>(h: Ends<K>, key: K): void { h[key] = null; }
+export function release<K extends PropertyKey>(h: Ends<K>, key: K): void {
+  h[key] = null;
+}
 
 /** Its end, if `key` holds at `now`; null if it does not. */
 export function holds<K extends PropertyKey>(h: Ends<K>, key: K, now: number): number | null {
@@ -46,32 +48,52 @@ export function active<K extends PropertyKey>(h: Ends<K>, now: number, keys: rea
 }
 
 /** The most important key that holds at `now` (the reason to show), or null. */
-export function first<K extends PropertyKey>(h: Ends<K>, now: number, keys: readonly K[]): K | null {
+export function first<K extends PropertyKey>(
+  h: Ends<K>,
+  now: number,
+  keys: readonly K[],
+): K | null {
   return keys.find((k) => holds(h, k, now) !== null) ?? null;
 }
 
 /** When the last of `keys` that hold at `now` ends ("on until…"), or null if none holds. */
-export function until<K extends PropertyKey>(h: Ends<K>, now: number, keys: readonly K[]): number | null {
+export function until<K extends PropertyKey>(
+  h: Ends<K>,
+  now: number,
+  keys: readonly K[],
+): number | null {
   let end: number | null = null;
-  for (const k of keys) { const v = holds(h, k, now); if (v !== null && (end === null || v > end)) end = v; }
+  for (const k of keys) {
+    const v = holds(h, k, now);
+    if (v !== null && (end === null || v > end)) end = v;
+  }
   return end;
 }
 
 /** Forgets the ends of `keys` that are over at `now` (set to null); answers which ended. */
 export function prune<K extends PropertyKey>(h: Ends<K>, now: number, keys: readonly K[]): K[] {
   const ended: K[] = [];
-  for (const k of keys) if (h[k] !== null && h[k] !== undefined && holds(h, k, now) === null) { h[k] = null; ended.push(k); }
+  for (const k of keys)
+    if (h[k] !== null && h[k] !== undefined && holds(h, k, now) === null) {
+      h[k] = null;
+      ended.push(k);
+    }
   return ended;
 }
 
 /** One durable timer `name` at the earliest of `deadlines` still ahead (ms; null and past ones are
  * ignored): the service decides again then. None ahead: the timer is cancelled. Answers when. */
-export function wakeAt(ctx: Ctx, name: string, deadlines: readonly (number | null | undefined | false)[]): number | null {
+export function wakeAt(
+  ctx: Ctx,
+  name: string,
+  deadlines: readonly (number | null | undefined | false)[],
+): number | null {
   const now = Date.now();
   const ahead = deadlines.filter((t): t is number => typeof t === "number" && t > now);
   const next = ahead.length ? Math.min(...ahead) : null;
   const timer = ctx.timer(name);
-  if (next === null) { if (timer.due !== null) timer.cancel(); }
-  else if (timer.due !== next) timer.at(next);
+  if (next === null) {
+    if (timer.due !== null) timer.cancel();
+  } else if (timer.due !== next) timer.at(next);
   return next;
 }

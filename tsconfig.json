@@ -1,9 +1,15 @@
 {
   "compilerOptions": {
-    "target": "es2023", "module": "nodenext", "moduleResolution": "nodenext",
-    "allowImportingTsExtensions": true, "noEmit": true, "strict": true,
+    "target": "es2023",
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "strict": true,
     "erasableSyntaxOnly": true,
-    "noImplicitAny": false, "skipLibCheck": true, "types": ["node"]
+    "noImplicitAny": false,
+    "skipLibCheck": true,
+    "types": ["node"]
   },
   "include": ["runtime", "integrations", "sim", "studio", "tools", "test"]
 }

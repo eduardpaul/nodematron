@@ -11,17 +11,24 @@
 // same thing from the live broker, including services of other runtimes and the real devices.)
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { harness } from "../runtime/testing.ts";
 import { writeTypes } from "../runtime/host.ts";
+import { harness } from "../runtime/testing.ts";
 
 const dir = process.argv[2] || "services";
 const out = process.argv[3] || join(dir, "services.d.ts");
-const devicesFile = process.argv[4] || (existsSync(join(dir, "bridge-devices.json")) ? join(dir, "bridge-devices.json") : null);
-if (!existsSync(dir)) { console.error(`no services directory ${dir} (to start one: cp -r starter ${dir})`); process.exit(2); }
+const devicesFile =
+  process.argv[4] ||
+  (existsSync(join(dir, "bridge-devices.json")) ? join(dir, "bridge-devices.json") : null);
+if (!existsSync(dir)) {
+  console.error(`no services directory ${dir} (to start one: cp -r starter ${dir})`);
+  process.exit(2);
+}
 const t = await harness();
 t.http.on("*", /.*/, { status: 503, body: "no network while generating types" });
 if (devicesFile) {
-  await t.publish("zigbee2mqtt/bridge/devices", JSON.parse(readFileSync(devicesFile, "utf8")), { retain: true });
+  await t.publish("zigbee2mqtt/bridge/devices", JSON.parse(readFileSync(devicesFile, "utf8")), {
+    retain: true,
+  });
   await t.publish("zigbee2mqtt/bridge/state", { state: "online" }, { retain: true });
 }
 const r = await t.host.loadDir(resolve(dir));
@@ -29,6 +36,8 @@ await t.advance("5s");
 const metas = [...t.host.registry.values()].filter((m) => !m.id.startsWith("runtime/"));
 const written = writeTypes(metas, out);
 await t.close();
-console.log(`${out}: ${metas.length} services${written ? "" : " (unchanged)"}${devicesFile ? `, devices from ${devicesFile}` : ""}${r.failed.length ? `; did not start: ${r.failed.join(", ")} (see above)` : ""}`);
+console.log(
+  `${out}: ${metas.length} services${written ? "" : " (unchanged)"}${devicesFile ? `, devices from ${devicesFile}` : ""}${r.failed.length ? `; did not start: ${r.failed.join(", ")} (see above)` : ""}`,
+);
 if (r.failed.length) for (const l of t.logs.filter((l) => /ERROR/.test(l))) console.log(l);
 process.exit(r.failed.length ? 1 : 0);

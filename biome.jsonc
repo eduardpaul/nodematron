@@ -1,0 +1,87 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "files": {
+    // Code only: docs and YAML keep their hand-aligned layout (.editorconfig covers them).
+    // Not .gitignore, so that a services directory (not in git) is formatted like the rest.
+    "includes": [
+      "**",
+      "!**/*.md",
+      "!**/*.yml",
+      "!**/*.yaml",
+      // generated (npm run types, types:test) and recorded data
+      "!**/*.d.ts",
+      "!**/testdata",
+      // tools, logs, worktrees, the studio's scratch copies
+      "!.tools",
+      "!.run",
+      "!.claude",
+      "!broker/data",
+      "!**/.*.ts",
+      "!**/.*.js",
+      // the house's own files (see .gitignore)
+      "!**/secrets",
+      "!**/credentials",
+      "!**/*.local.json",
+      "!**/settings*.json",
+      "!**/flows*.json"
+    ]
+  },
+  "formatter": { "indentStyle": "space", "indentWidth": 2, "lineWidth": 100 },
+  "javascript": {
+    "formatter": { "quoteStyle": "double", "semicolons": "always", "trailingCommas": "all" }
+  },
+  "assist": { "actions": { "source": { "organizeImports": "on" } } },
+  "linter": {
+    "rules": {
+      "preset": "recommended",
+      "suspicious": {
+        // the runtime handles messages, state and settings as JSON of any shape on purpose
+        "noExplicitAny": "off",
+        // `map.set(k, (v = …))`: create and remember in one expression
+        "noAssignInExpressions": "off"
+      },
+      "style": { "noNonNullAssertion": "off", "useTemplate": "off" }
+    }
+  },
+  "overrides": [
+    {
+      // fakes that are thenables on purpose; regexes that match aligned CLI output
+      "includes": ["**/*.test.ts", "test/**"],
+      "linter": {
+        "rules": {
+          "suspicious": { "noThenProperty": "off" },
+          "complexity": { "noAdjacentSpacesInRegex": "off" }
+        }
+      }
+    },
+    {
+      // type-level checks: bindings exist only for @ts-expect-error
+      "includes": ["test/types-check.ts"],
+      "linter": {
+        "rules": {
+          "correctness": { "noUnusedVariables": "off", "noUnusedFunctionParameters": "off" }
+        }
+      }
+    },
+    {
+      // the API's types: `{}` in conditional types and defaults means "no keys", as intended
+      "includes": ["runtime/host.ts"],
+      "linter": { "rules": { "complexity": { "noBannedTypes": "off" } } }
+    },
+    {
+      // state classes (.fx, .dyn, …) override Monaco's and the base rules on purpose
+      "includes": ["**/*.css"],
+      "linter": {
+        "rules": {
+          "complexity": { "noImportantStyles": "off" },
+          "style": { "noDescendingSpecificity": "off" }
+        }
+      }
+    },
+    {
+      // the analyzer's fixture of odd code: it must stay odd
+      "includes": ["studio/fixtures/odd.ts"],
+      "linter": { "enabled": false }
+    }
+  ]
+}

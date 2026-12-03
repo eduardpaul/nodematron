@@ -26,6 +26,7 @@ values (addresses, chat ids) in `integrations/` or `starter/`: they are settings
 ```sh
 npm run setup                              # once: Bun 1.4.5 in .tools/, node_modules/, services/
 npm test                                   # every test, in memory (filter: npm test -- sun)
+npm run fix                                # format, lint and sort imports (Biome); CI runs lint
 npm run typecheck                          # the framework and the starter
 npm run types:test                         # test/services.d.ts, if you changed a built-in's $meta
 npm run types && npx tsc -p services       # a services directory's types
@@ -97,6 +98,9 @@ Rules (the studio draws services from their code, and tests depend on them):
 - Helpers shared by several services go in `<dir>/lib/`. Files named `_x.ts` or `x.test.ts` are not
   services.
 - English for code, docs and framework strings.
+- **Style is Biome's** (`biome.jsonc`: 2 spaces, double quotes, semicolons, 100 columns, sorted
+  imports), for the framework and a services directory alike. Run `npm run fix` before a commit;
+  don't hand-format, and don't turn a rule off in a file without a comment saying why.
 
 ## Tests
 

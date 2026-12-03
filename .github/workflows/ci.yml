@@ -1,4 +1,5 @@
-# The framework's checks, as AGENTS.md runs them: tests in memory (no broker), types, the image.
+# The framework's checks, as AGENTS.md runs them: format and lint, tests in memory (no broker),
+# types, the image.
 name: ci
 on:
   push:
@@ -16,6 +17,7 @@ jobs:
           bun-version: 1.4.5 # tools/setup.sh's BUN_VERSION
       # links .tools/bun to that bun and installs node_modules/ from package-lock.json (frozen)
       - run: sh tools/setup.sh
+      - run: npx biome ci .
       - run: .tools/bun test/run.ts
       - run: npx tsc -p .
       - run: npx tsc -p starter

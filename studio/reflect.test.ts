@@ -1,14 +1,25 @@
 // The studio's analyzer reads what a service does from its code: the editor's annotations and the
 // house map come from here. Fixtures in studio/fixtures/ (the services in services/ and integrations/ change).
-import { readFileSync, readdirSync } from "node:fs";
-import { test, assert } from "../runtime/testing.ts";
-import { reflect, edges, allHandlers, describeCron, CTX, DYNAMIC, type ServiceModel, type Handler } from "./reflect.ts";
+import { readdirSync, readFileSync } from "node:fs";
+import { assert, test } from "../runtime/testing.ts";
+import {
+  allHandlers,
+  CTX,
+  DYNAMIC,
+  describeCron,
+  edges,
+  type Handler,
+  reflect,
+  type ServiceModel,
+} from "./reflect.ts";
 
 const FIX = new URL("./fixtures/", import.meta.url);
 const src = (name: string) => readFileSync(new URL(name, FIX), "utf8");
 const model = (name: string) => reflect(`studio/fixtures/${name}`, src(name));
 const handler = (m: ServiceModel, label: string | RegExp): Handler => {
-  const h = m.handlers.find((x) => (typeof label === "string" ? x.label.includes(label) : label.test(x.label)));
+  const h = m.handlers.find((x) =>
+    typeof label === "string" ? x.label.includes(label) : label.test(x.label),
+  );
   if (!h) throw new Error(`no handler ${label} in ${m.handlers.map((x) => x.label).join(" | ")}`);
   return h;
 };
@@ -32,7 +43,11 @@ test("a guard in a helper becomes the condition of what follows it (only if dark
   assert.equal(call.target, "device/porch-light.set");
   assert.equal(conds(call), "state.dark");
   assert.deepEqual(call.via, ["lampFor"]);
-  assert.equal(call.helper, "lampFor", "written in a helper: edits there would change every caller");
+  assert.equal(
+    call.helper,
+    "lampFor",
+    "written in a helper: edits there would change every caller",
+  );
   const timer = fx(h).find((e) => e.kind === "timer")!;
   assert.match(timer.label, /off/);
   assert.equal(conds(timer), "state.dark");
@@ -49,10 +64,16 @@ test("registrations under an if or a loop say so, and loops over a constant list
   const m = model("patterns.ts");
   const compat = handler(m, "luz/cmd");
   assert.match(conds(compat), /COMPAT_TOPICS/);
-  assert.deepEqual(fx(compat).map((e) => e.target), ["luz/state"]);
+  assert.deepEqual(
+    fx(compat).map((e) => e.target),
+    ["luz/state"],
+  );
   assert.equal(fx(compat)[0].wiring, "out:mqtt:luz/state");
   const loop = handler(m, "hap/a");
-  assert.deepEqual(loop.triggers.map((t) => t.target), ["hap/a", "hap/b"]);
+  assert.deepEqual(
+    loop.triggers.map((t) => t.target),
+    ["hap/a", "hap/b"],
+  );
   assert.match(conds(loop), /for each t of TOPICS/);
 });
 
@@ -60,10 +81,16 @@ test("schedules, routes, timers, HTTP and secrets are handlers and effects like 
   const m = model("patterns.ts");
   const nightly = m.handlers.find((h) => h.kind === "schedule")!;
   assert.equal(nightly.label, "⏰ every day at 03:10 (nightly)");
-  assert.deepEqual(fx(nightly).map((e) => e.label), ["💾 store items"]);
+  assert.deepEqual(
+    fx(nightly).map((e) => e.label),
+    ["💾 store items"],
+  );
   const route = m.handlers.find((h) => h.kind === "route")!;
   assert.equal(route.name, "POST /hooks/patterns");
-  assert.deepEqual(fx(route).map((e) => e.wiring), ["emits:seen"]);
+  assert.deepEqual(
+    fx(route).map((e) => e.wiring),
+    ["emits:seen"],
+  );
   const off = m.handlers.find((h) => h.kind === "timer" && h.name === "off")!;
   assert.equal(fx(off)[0].target, "device/porch-light.set");
   const ping = fx(handler(m, "ping"));
@@ -85,11 +112,20 @@ test("the edges of the house: inputs, outputs, and dynamic targets kept as 'any 
   const ms = ["patterns.ts", "telegram.ts", "sun.ts", "doorbell.ts", "entrada.ts"].map(model);
   const es = edges(ms);
   const has = (from: string, to: string) => es.some((e) => e.from === from && e.to === to);
-  assert.ok(has("sun", "patterns") && has("doorbell", "patterns") && has("patterns", "device/porch-light"));
-  assert.ok(has("patterns", "notifier") && has("patterns", "http:ping.example.com") && has("patterns", "mqtt:luz/state"));
+  assert.ok(
+    has("sun", "patterns") && has("doorbell", "patterns") && has("patterns", "device/porch-light"),
+  );
+  assert.ok(
+    has("patterns", "notifier") &&
+      has("patterns", "http:ping.example.com") &&
+      has("patterns", "mqtt:luz/state"),
+  );
   const dyn = es.filter((e) => e.owner === "telegram" && (e.to === DYNAMIC || e.from === DYNAMIC));
   assert.ok(dyn.length >= 1, "telegram calls whatever service a /command names");
-  assert.ok(dyn.every((e) => e.dynamic), "with the code that computes it");
+  assert.ok(
+    dyn.every((e) => e.dynamic),
+    "with the code that computes it",
+  );
 });
 
 test("a service that provides others: its children are drawn with their own handlers", () => {
@@ -97,16 +133,24 @@ test("a service that provides others: its children are drawn with their own hand
   const child = m.children.find((c) => c.id === "device/{name}")!;
   assert.ok(child, m.children.map((c) => c.id).join());
   assert.equal(child.parent, "z2m");
-  assert.ok(allHandlers(m).some((x) => x.service === "device/{name}" && x.handler.kind === "command" && x.handler.name === "set"));
+  assert.ok(
+    allHandlers(m).some(
+      (x) =>
+        x.service === "device/{name}" && x.handler.kind === "command" && x.handler.name === "set",
+    ),
+  );
   const set = child.handlers.find((h) => h.name === "set")!;
   assert.equal(fx(set).find((e) => e.kind === "publish")!.target, "zigbee2mqtt/{name}/set");
-  assert.ok(edges([m]).some((e) => e.from === "z2m" && e.to === "device/{name}" && e.how === "provides"));
+  assert.ok(
+    edges([m]).some((e) => e.from === "z2m" && e.to === "device/{name}" && e.how === "provides"),
+  );
 });
 
 test("code outside the patterns gives a warning where it is written, never vanishes", () => {
   const text = src("odd.ts");
   const m = reflect("odd.ts", text);
-  const at = (needle: string) => m.warnings.find((w) => text.slice(w.range[0], w.range[1]).includes(needle));
+  const at = (needle: string) =>
+    m.warnings.find((w) => text.slice(w.range[0], w.range[1]).includes(needle));
   assert.match(at("ctx.frobnicate")!.message, /not known to the studio/);
   assert.match(at("setTimeout")!.message, /not durable/);
   assert.ok(m.warnings.some((w) => /module-level `seen`/.test(w.message)));
@@ -124,12 +168,25 @@ test("the ctx members are described in one table: a new entry is drawn everywher
   const code = `import { defineService } from "../runtime/host.ts";
 export default defineService({ id: "x", kind: "automation", state: {}, commands: { go: { doc: "", run(ctx: any) { ctx.frobnicate("y"); } } } });`;
   assert.ok(reflect("x.ts", code).warnings.some((w) => /frobnicate/.test(w.message)));
-  CTX.frobnicate = { role: "effect", kind: "frob", icon: "★", describe: (c) => ({ target: c.vals[0]?.values[0] ?? DYNAMIC, label: `★ frob ${c.vals[0]?.values[0]}` }) };
+  CTX.frobnicate = {
+    role: "effect",
+    kind: "frob",
+    icon: "★",
+    describe: (c) => ({
+      target: c.vals[0]?.values[0] ?? DYNAMIC,
+      label: `★ frob ${c.vals[0]?.values[0]}`,
+    }),
+  };
   try {
     const m = reflect("x.ts", code);
-    assert.deepEqual(fx(m.handlers[0]).map((e) => e.label), ["★ frob y"]);
+    assert.deepEqual(
+      fx(m.handlers[0]).map((e) => e.label),
+      ["★ frob y"],
+    );
     assert.ok(!m.warnings.some((w) => /frobnicate/.test(w.message)));
-  } finally { delete CTX.frobnicate; }
+  } finally {
+    delete CTX.frobnicate;
+  }
 });
 
 test("a file being typed never throws: every prefix of every fixture reads", () => {
@@ -145,15 +202,23 @@ test("a file being typed never throws: every prefix of every fixture reads", () 
 });
 
 test("ctx kept under another name, and timers kept in a variable, are still followed", () => {
-  const m = reflect("y.ts", `import { defineService } from "../runtime/host.ts";
+  const m = reflect(
+    "y.ts",
+    `import { defineService } from "../runtime/host.ts";
 function go(c: any) { c.call("device/a", "set", { state: "ON" }); }
 export default defineService({ id: "y", kind: "automation", state: {},
   timers: { t(ctx) { ctx.emit("done"); } },
   setup(context) {
     context.on("doorbell/event/press", () => { go(context); const t = context.timer("t"); t.in(1000); });
     (async () => { await context.call("device/b", "set", {}); })();
-  } });`);
+  } });`,
+  );
   const h = handler(m, "doorbell");
-  assert.deepEqual(fx(h).map((e) => e.target), ["device/a.set", "t.in"]);
-  assert.ok(fx(m.handlers.find((x) => x.kind === "setup")!).some((e) => e.target === "device/b.set"));
+  assert.deepEqual(
+    fx(h).map((e) => e.target),
+    ["device/a.set", "t.in"],
+  );
+  assert.ok(
+    fx(m.handlers.find((x) => x.kind === "setup")!).some((e) => e.target === "device/b.set"),
+  );
 });

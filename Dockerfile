@@ -28,7 +28,7 @@ FROM oven/bun:${BUN_VERSION}-alpine AS studio-deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN bun install --frozen-lockfile --ignore-scripts \
- && rm -rf node_modules/typescript5 node_modules/monaco-editor/esm node_modules/monaco-editor/dev \
+ && rm -rf node_modules/typescript5 node_modules/@biomejs node_modules/monaco-editor/esm node_modules/monaco-editor/dev \
            node_modules/monaco-editor/min-maps \
  && find node_modules -name "*.map" -type f -delete
 

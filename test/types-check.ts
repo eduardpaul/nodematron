@@ -2,24 +2,30 @@
 // Never run: `npx tsc -p .` fails if a line marked @ts-expect-error stops being an error,
 // or if a correct line becomes one.
 import { defineService, type Providing } from "../runtime/host.ts";
-import { map, filter } from "../runtime/rx.ts";
+import { filter, map } from "../runtime/rx.ts";
 
 defineService({
   id: "types-check",
   state: { count: 0, mode: "idle", last: null },
-  types: { mode: { type: "enum", values: ["idle", "busy"] }, last: { type: "string", nullable: true } },
+  types: {
+    mode: { type: "enum", values: ["idle", "busy"] },
+    last: { type: "string", nullable: true },
+  },
   store: { seconds: 5 },
   events: { done: { doc: "finished", payload: { ok: { type: "boolean" } } }, poked: "no payload" },
   commands: {
-    config: { doc: "set it", args: { seconds: { type: "number", min: 1, required: true }, label: { type: "string" } },
+    config: {
+      doc: "set it",
+      args: { seconds: { type: "number", min: 1, required: true }, label: { type: "string" } },
       run(ctx, args) {
-        const s: number = args.seconds;            // required -> number
+        const s: number = args.seconds; // required -> number
         // @ts-expect-error optional -> string | undefined
         const l: string = args.label;
         ctx.setStore({ seconds: s });
         // @ts-expect-error not in the store
         ctx.setStore({ secs: s });
-      } },
+      },
+    },
   },
   async setup(ctx) {
     // ---- its own state, store and events
@@ -51,21 +57,29 @@ defineService({
     await ctx.call("sun", "override", { dark: null });
     // @ts-expect-error dark is required
     await ctx.call("sun", "override");
-    await ctx.call("luz", "auto");                              // no arguments: none needed
+    await ctx.call("luz", "auto"); // no arguments: none needed
     await ctx.call(String("device/garden-light") as any, "set", { anything: 1 }); // dynamic: opt out
 
     // ---- streams typed from the source
-    ctx.react(ctx.state$("sun").pipe(map((s) => s.dark)), (dark) => { const d: boolean = dark; });
+    ctx.react(ctx.state$("sun").pipe(map((s) => s.dark)), (dark) => {
+      const d: boolean = dark;
+    });
     // @ts-expect-error a typo in a state field
     ctx.state$("sun").pipe(map((s) => s.drak));
-    ctx.react(ctx.event$("doorbell", "motion"), (e) => { const v: boolean = e.value; });
+    ctx.react(ctx.event$("doorbell", "motion"), (e) => {
+      const v: boolean = e.value;
+    });
     // @ts-expect-error no such event
     ctx.event$("doorbell", "ring");
     ctx.react(ctx.states$("device/+").pipe(filter((d) => d.id === "device/porch-light")), (d) => {
-      if (d.id === "device/porch-light") { const b: number | undefined = d.state.brightness; }
+      if (d.id === "device/porch-light") {
+        const b: number | undefined = d.state.brightness;
+      }
     });
     // a device's other fields are unknown until checked (devices report more than they describe)
-    ctx.watch("device/+", (st) => { if (typeof st.battery === "number") Math.round(st.battery); });
+    ctx.watch("device/+", (st) => {
+      if (typeof st.battery === "number") Math.round(st.battery);
+    });
     // @ts-expect-error no services under "devices/"
     ctx.states$("devices/+");
     const lights: Providing<"light">[] = ["device/porch-light", "device/garden-light"];

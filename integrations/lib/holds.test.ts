@@ -1,6 +1,6 @@
-import { test, harness, assert } from "../../runtime/testing.ts";
 import { defineService } from "../../runtime/host.ts";
-import { hold, release, holds, active, first, until, prune, wakeAt } from "./holds.ts";
+import { assert, harness, test } from "../../runtime/testing.ts";
+import { active, first, hold, holds, prune, release, until, wakeAt } from "./holds.ts";
 
 const MIN = 60e3;
 
@@ -30,23 +30,46 @@ test("what holds now, the main reason, until when, and forgetting the ended ones
 // 5 min, a presence holds it while it lasts and 5 min after; the end of the doorbell's minutes
 // switches nothing while the presence holds.
 const porch = defineService({
-  id: "porch", state: { on: false, reason: null as string | null, orders: [] as boolean[] },
-  store: { doorbellUntil: null as number | null, presenceUntil: null as number | null, present: false },
-  commands: {
-    ring: { doc: "the doorbell", run(ctx) { hold(ctx.store, "doorbellUntil", Date.now() + 5 * MIN); decide(ctx); } },
-    presence: { doc: "somebody there, or gone", args: { on: { type: "boolean", required: true } },
-      run(ctx, { on }) { ctx.setStore({ present: on }); if (!on) hold(ctx.store, "presenceUntil", Date.now() + 5 * MIN); decide(ctx); } },
+  id: "porch",
+  state: { on: false, reason: null as string | null, orders: [] as boolean[] },
+  store: {
+    doorbellUntil: null as number | null,
+    presenceUntil: null as number | null,
+    present: false,
   },
-  timers: { tick(ctx) { decide(ctx); } },
+  commands: {
+    ring: {
+      doc: "the doorbell",
+      run(ctx) {
+        hold(ctx.store, "doorbellUntil", Date.now() + 5 * MIN);
+        decide(ctx);
+      },
+    },
+    presence: {
+      doc: "somebody there, or gone",
+      args: { on: { type: "boolean", required: true } },
+      run(ctx, { on }) {
+        ctx.setStore({ present: on });
+        if (!on) hold(ctx.store, "presenceUntil", Date.now() + 5 * MIN);
+        decide(ctx);
+      },
+    },
+  },
+  timers: {
+    tick(ctx) {
+      decide(ctx);
+    },
+  },
 });
 const KEYS = ["doorbellUntil", "presenceUntil"] as const;
 function decide(ctx: any) {
-  const S = ctx.store, now = Date.now();
-  if (S.present) hold(S, "presenceUntil", now + 5 * MIN);   // while it lasts, and 5 min after
+  const S = ctx.store,
+    now = Date.now();
+  if (S.present) hold(S, "presenceUntil", now + 5 * MIN); // while it lasts, and 5 min after
   prune(S, now, KEYS);
   const reason = first(S, now, KEYS);
   const on = reason !== null;
-  if (on !== ctx.state.on) ctx.setState({ on, orders: [...ctx.state.orders, on] });   // act on a change only
+  if (on !== ctx.state.on) ctx.setState({ on, orders: [...ctx.state.orders, on] }); // act on a change only
   ctx.setState({ reason });
   ctx.setStore({});
   wakeAt(ctx, "tick", [S.doorbellUntil, S.presenceUntil, S.present && now + MIN]);
@@ -58,9 +81,12 @@ test("the doorbell's minutes end while somebody is there: nothing is switched; o
   await t.advance("10s");
   await t.call("porch", "presence", { on: true });
   await t.advance("8m");
-  assert.deepEqual([t.state("porch").on, t.state("porch").reason, t.state("porch").orders], [true, "presenceUntil", [true]]);
+  assert.deepEqual(
+    [t.state("porch").on, t.state("porch").reason, t.state("porch").orders],
+    [true, "presenceUntil", [true]],
+  );
   await t.call("porch", "presence", { on: false });
-  await t.restart({ downFor: "2m" });                 // the reasons and the timer are durable
+  await t.restart({ downFor: "2m" }); // the reasons and the timer are durable
   await t.advance(2 * MIN + 59e3);
   assert.equal(t.state("porch").on, true);
   await t.advance("2s");
@@ -69,7 +95,17 @@ test("the doorbell's minutes end while somebody is there: nothing is switched; o
 
 test("wakeAt keeps one timer at the next end, and cancels it when nothing is ahead", async () => {
   let seen: any;
-  const t = await harness({ services: [defineService({ id: "w", timers: { tick() {} }, setup(ctx) { seen = ctx; } })] });
+  const t = await harness({
+    services: [
+      defineService({
+        id: "w",
+        timers: { tick() {} },
+        setup(ctx) {
+          seen = ctx;
+        },
+      }),
+    ],
+  });
   const now = Date.now();
   assert.equal(wakeAt(seen, "tick", [null, now + 9000, now - 1, now + 3000, false]), now + 3000);
   assert.equal(seen.timer("tick").due, now + 3000);

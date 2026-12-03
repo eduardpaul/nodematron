@@ -14,21 +14,33 @@ export const logConfig = {
 export const recent: Entry[] = [];
 const MAX = 1000;
 const listeners = new Set<(e: Entry) => void>();
-export function onLog(fn: (e: Entry) => void) { listeners.add(fn); return () => listeners.delete(fn); }
+export function onLog(fn: (e: Entry) => void) {
+  listeners.add(fn);
+  return () => listeners.delete(fn);
+}
 
 function show(x: any): string {
   if (typeof x === "string") return x;
   if (x instanceof Error) return x.stack || x.message;
-  try { return JSON.stringify(x); } catch { return String(x); }
+  try {
+    return JSON.stringify(x);
+  } catch {
+    return String(x);
+  }
 }
 
 export function log(level: Level, scope: string, ...a: any[]) {
   const e: Entry = { at: Date.now(), level, scope, text: a.map(show).join(" ") };
   recent.push(e);
   if (recent.length > MAX) recent.splice(0, recent.length - MAX);
-  for (const l of listeners) try { l(e); } catch {}
+  for (const l of listeners)
+    try {
+      l(e);
+    } catch {}
   if (ORDER[level] < logConfig.min) return;
-  logConfig.write(`${logConfig.time ? new Date(e.at).toISOString() + " " : ""}${level.toUpperCase().padEnd(5)} [${scope}] ${e.text}`);
+  logConfig.write(
+    `${logConfig.time ? new Date(e.at).toISOString() + " " : ""}${level.toUpperCase().padEnd(5)} [${scope}] ${e.text}`,
+  );
 }
 
 /** A logger bound to a scope: `const l = logger("z2m"); l.info("…")`. */

@@ -1,6 +1,6 @@
-import { test, harness, assert } from "../runtime/testing.ts";
-import sun from "./sun.ts";
+import { assert, harness, test } from "../runtime/testing.ts";
 import home from "./home.ts";
+import sun from "./sun.ts";
 
 test("dark from sunset + 30 min, and it wakes by itself at the edge", async () => {
   const t = await harness({ at: "2026-12-02T17:00:00+01:00", services: [home, sun] });

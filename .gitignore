@@ -16,6 +16,7 @@ secrets/
 credentials/
 *.local.json
 settings*.json
+!.vscode/settings.json
 flows_cred*.json
 # a Node-RED export (flows, function nodes) is the house's code and addresses
 flows*.json

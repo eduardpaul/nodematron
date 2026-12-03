@@ -15,8 +15,8 @@
   <span id="conn" class="dot" title="live connection"></span>
   <span class="grow"></span>
   <span id="save-state" class="muted"></span>
-  <button id="btn-save" title="Save (Ctrl+S)" disabled>Save</button>
-  <button id="btn-new" title="New service">+ New</button>
+  <button type="button" id="btn-save" title="Save (Ctrl+S)" disabled>Save</button>
+  <button type="button" id="btn-new" title="New service">+ New</button>
 </header>
 <main id="layout">
   <aside id="left">
@@ -31,9 +31,9 @@
   </section>
   <aside id="right">
     <nav id="tabs">
-      <button data-tab="live" class="on">Live</button>
-      <button data-tab="graph">Map</button>
-      <button data-tab="logs">Log</button>
+      <button type="button" data-tab="live" class="on">Live</button>
+      <button type="button" data-tab="graph">Map</button>
+      <button type="button" data-tab="logs">Log</button>
     </nav>
     <div id="pane-live" class="pane"></div>
     <div id="pane-graph" class="pane" hidden></div>
@@ -60,7 +60,7 @@
       <div class="row"><input name="afterSeconds" type="number" min="1" placeholder="seconds"><input name="afterCall" placeholder="device/garden-light.set" list="dl-commands"><input name="afterArgs" placeholder='{"state":"OFF"}'></div>
     </fieldset>
     <p id="new-error" class="error"></p>
-    <div class="row end"><button value="cancel" formnovalidate>Cancel</button><button id="btn-create" value="ok">Create</button></div>
+    <div class="row end"><button type="submit" value="cancel" formnovalidate>Cancel</button><button type="submit" id="btn-create" value="ok">Create</button></div>
   </form>
   <datalist id="dl-services"></datalist><datalist id="dl-events"></datalist><datalist id="dl-commands"></datalist>
 </dialog>
