@@ -31,7 +31,7 @@ function L(ctx: Ctx): Local {
   return l;
 }
 
-/** Kept for services that call it in setup (casa, alfred): starts watching the service's end. */
+/** Kept for services that call it in setup (casa, ambrosio): starts watching the service's end. */
 export function useTurns(ctx: Ctx) {
   L(ctx);
 }
