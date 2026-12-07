@@ -1,5 +1,5 @@
 // Trace: remembers recent messages with their causes, to answer "why is <service> like this?".
-import { type Ctx, defineService } from "../runtime/host.ts";
+import { defineService } from "../runtime/host.ts";
 
 const MAX = 5000;
 type Entry = {
@@ -11,27 +11,20 @@ type Entry = {
   payload: string;
 };
 
-// Per running instance (not module globals: tests and reloads get their own).
-type Local = { log: Entry[]; byId: Map<string, Entry> };
-const locals = new WeakMap<object, Local>();
-const L = (ctx: Ctx): Local => {
-  let l = locals.get(ctx);
-  if (!l) locals.set(ctx, (l = { log: [], byId: new Map() }));
-  return l;
-};
-
 export default defineService({
   id: "trace",
   kind: "service",
   title: "Trace",
   doc: "Why did something happen: follows x-cause back.",
   state: { kept: 0 },
+  // per running instance: the messages kept, by id
+  local: () => ({ log: [] as Entry[], byId: new Map<string, Entry>() }),
   commands: {
     why: {
       doc: "The chain of causes of a service's last state (or of a topic)",
       args: { service: { type: "string" }, topic: { type: "string" } },
       run(ctx, { service, topic }) {
-        const { log, byId } = L(ctx);
+        const { log, byId } = ctx.local;
         const want = topic || `${ctx.root}/${service}/state`;
         let e = [...log].reverse().find((x) => x.topic === want);
         const chain: string[] = [];
@@ -45,7 +38,7 @@ export default defineService({
     },
   },
   setup(ctx) {
-    const { log, byId } = L(ctx);
+    const { log, byId } = ctx.local;
     for (const f of [`${ctx.root}/#`, "zigbee2mqtt/#", "hap/#"]) {
       ctx.on(`mqtt:${f}`, (m) => {
         if (m.topic.includes("/$sync/") || m.topic.endsWith("/$meta")) return;

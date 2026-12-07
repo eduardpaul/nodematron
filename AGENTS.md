@@ -30,6 +30,7 @@ npm run fix                                # format, lint and sort imports (Biom
 npm run typecheck                          # the framework and the starter
 npm run types:test                         # test/services.d.ts, if you changed a built-in's $meta
 npm run types && npx tsc -p services       # a services directory's types
+npm run check -- services                  # a services directory as a whole: review, types, tests
 ```
 
 **Safety:** never point development at a real broker or at real devices, chats, TVs or APIs. Use
@@ -44,11 +45,16 @@ import { defineService } from "../runtime/host.ts";
 export default defineService({
   id: "porch", kind: "automation", title: "Porch light", doc: "What it does, for people.",
   state: { on: false },                 // public, retained; only this service writes it
-  store: { seconds: 300 },              // private, retained: memory between restarts
-  settings: { light: { type: "string", default: "device/porch-light", doc: "…" } },  // ctx.settings.light
+  store: { onSince: 0 },                // private, retained: memory between restarts
+  local: () => ({ presses: 0 }),        // memory per running instance: ctx.local, never on the broker
+  settings: {                           // ctx.settings.light; live: changes apply without a restart
+    light: { type: "string", default: "device/porch-light", doc: "…" },
+    seconds: { type: "number", default: 300, min: 1, live: true, doc: "…" },
+  },
+  requires: { secrets: ["TOKEN"] },     // without them: idle, state.error says why, commands refused
   types: { /* specs for state fields whose default says too little (null, {}, []) */ },
   events: { switched: { doc: "…", payload: { on: { type: "boolean" } } } },
-  commands: { config: { doc: "…", args: { seconds: { type: "number", min: 1, required: true } }, run(ctx, { seconds }) { ctx.setStore({ seconds }); } } },
+  commands: { on: { doc: "…", args: { minutes: { type: "number", default: 5 } }, run(ctx, { minutes }, meta) { … } } },  // meta.from, meta.by
   timers: { off(ctx, data) { … } },     // durable: ctx.timer("off").in(ms) survives restarts
   schedules: { nightly: { cron: "10 3 * * *", run(ctx) { … } } },   // local time, durable, caught up once
   watchdogs: { session: { doc: "…", check: (ctx) => ctx.state.connected || "down", failures: 10 } },
@@ -63,25 +69,38 @@ Rules (the studio draws services from their code, and tests depend on them):
   `ctx.watch("device/porch-light")`, `ctx.mqtt$("zigbee2mqtt/porch-motion")`); outputs through
   `ctx.call`, `ctx.emit`, `ctx.mqtt.publish`, `ctx.notify`. Constants at the top.
 - **No module-level mutable state.** What must survive goes in `state` or `store`; per-instance
-  memory goes in a `WeakMap` keyed by `ctx` (see `integrations/sun.ts`).
+  memory goes in `local` (see `integrations/sun.ts`). A helper takes `ctx: CtxOf<typeof service>`.
+  A store whose shape changes gets `storeVersion` and `migrate`.
 - **Time.** RxJS timers only to *recognise* things (debounce, "lasts 1 s"); anything that must
-  *happen* later is a durable `ctx.timer` or a `schedules` entry. Use `Date.now()` / `new Date()`:
-  the fake clock drives them in tests.
+  *happen* later is a durable `ctx.timer` (by key: `ctx.timer("remind", id)`) or a `schedules`
+  entry. Use `Date.now()` / `new Date()`: the fake clock drives them in tests. Windows and times of
+  day: `integrations/lib/time.ts` (`inWindow`, `nextAt`, `since`).
+- **Keep turns short.** What waits on the outside world runs beside the turn: `ctx.background(work,
+  then)`, `ctx.sleep`, `ctx.until(id, predicate, ms)`, and a poll is `ctx.loop(name, { every, work,
+  run })`, never a hand-made loop with an in-flight flag.
 - **Hold a reason until a time; never schedule an "off".** When several rules drive one thing, a
   rule that says "on now, off in 5 min" fights the others: the last timer wins. Each rule holds a
   reason with an end (`hold(store, "doorbellUntil", t)`); one decision looks at what holds
   (`first`/`active`/`until`) and acts only when it changes; one durable timer wakes the service at
   the next end (`wakeAt`). Helpers: `integrations/lib/holds.ts`; example: the `porch` service in
-  `integrations/lib/holds.test.ts`. Switch off only what the service switched on.
-- **Configuration is settings.** Hosts, addresses, chat ids, URLs, feature switches: declare them
-  in `settings` (typed, documented, with a default) and read `ctx.settings`. The runtime adds a
-  `settings` command and restarts the service on a change (or calls `onSettings`). Not environment
-  variables (those are the process's: broker, port, dry run). Secrets are neither:
-  `ctx.secret("NAME")`, because settings are readable by anyone on the broker.
-- **The outside world only through ctx:** `ctx.http.request(url, { json, form, bearer, as })`,
-  `ctx.secret()`, `ctx.mqtt.publish()`. Tests replace them; a dry run blocks them. Other transports
-  (UDP, WebSocket, HomeKit) go in `<dir>/lib/<name>.ts` behind a small interface the test can swap
-  (`export const io = { connect }`).
+  `integrations/lib/holds.test.ts`. Switch off only what the service switched on: orders that are
+  confirmed, manual orders and leases are in `integrations/lib/drive.ts`.
+- **Configuration is settings.** Hosts, addresses, chat ids, URLs, feature switches, and tuning
+  (durations, thresholds): declare them in `settings` (typed, documented, with a default; `format:
+  "time" | "url" | "datetime"`, `pattern`, `validateSettings` for rules across fields) and read
+  `ctx.settings`. The runtime adds a `settings` command and restarts the service on a change (or
+  calls `onSettings`); `live: true` changes it in place, no restart. Never a `config` command over
+  the store. The house's facts (people, owner, quiet hours, shared addresses) are in `home`:
+  `fromHome: "quiet.from"` instead of a copy. Not environment variables (those are the process's:
+  broker, port, dry run). Secrets are neither: `ctx.secret("NAME")`, because settings are readable
+  by anyone on the broker.
+- **The outside world only through ctx:** `ctx.http.request(url, { json, form, bearer, as,
+  insecure })`, `ctx.udp()`, `ctx.ws(url)`, `ctx.secret()`, `ctx.mqtt.publish()`, `ctx.notify()`.
+  Tests replace them (`t.http`, `t.net`); a dry run blocks them (a GET, or a request marked `read:
+  true`, still goes). A connection is `ctx.link(name, { connect, watch, check, close })`: it
+  reconnects with backoff and keeps `connected` and `error` in state. Other transports (HomeKit) go
+  in `<dir>/lib/<name>.ts` behind a small interface the test swaps with `t.swap(io, fake)`.
+  A file for another program (a snapshot) is `ctx.blob(buffer)`, which answers its URL.
 - **A link that can hang gets a watchdog**, not a hand-made `every`: a `check` (true, or the reason
   as text) and/or `staleMs` with `ctx.beat(name)`. Fast mending (reconnect, heartbeats) stays in the
   link. A check returns true when there is nothing to watch (no settings, a dry run). See
@@ -89,8 +108,10 @@ Rules (the studio draws services from their code, and tests depend on them):
 - **What a service opens, it closes in `ctx.onStop`**: politely, then for good after a short grace
   period. The runtime awaits it (5 s at most) before the next instance starts. Streams from `ctx` and
   `ctx.http` requests end by themselves; a stopped `ctx` writes nothing.
-- **Start without settings, secrets or network**: log a warning, stay idle, set `state.error`. Tests,
-  type generation, dry runs and new installs start everything.
+- **Start without settings, secrets or network**: `requires: { settings, secrets }` keeps the
+  service idle with the reason. Tests, type generation, dry runs and new installs start everything.
+- **People.** `ctx.notify(text, { to: "owner", buttons, durable })`; alerts that remind and clear:
+  `integrations/lib/alerts.ts`; chat commands and buttons in the spec's `chat`.
 - **Foreign MQTT contracts** (another system's `x/cmd` → `x/state`) are kept by the service that
   owns the feature, through `ctx.on("mqtt:x/cmd")` and `ctx.mqtt.publish("x/state", …, { retain:
   true })`, behind a `compatTopics` setting (off by default), so the runtime can shadow the old
@@ -123,11 +144,17 @@ test("the doorbell lights the porch at night, off 5 min later", async () => {
   await t.advance("5m");                                            // virtual time: timers, debounces, schedules
   assert.equal(bulb.lastSet().state, "OFF");
   await t.restart({ downFor: "2m" });                               // kill -9 and back: retained state + durable timers
-  assert.equal(await t.call("porch", "config", { seconds: 60 }), …);  // a command, validated like the real one
-  await t.call("porch", "settings", { compatTopics: false }); await t.advance("100ms");  // a settings change restarts it
+  assert.equal(await t.call("porch", "on", { minutes: 1 }), …);    // a command, validated like the real one
+  await t.settings("porch", { compatTopics: false });               // returns once the new instance runs
   t.state("porch"); t.store("porch"); t.events("porch", "switched"); t.messages("x/state"); chat.calls;
 });
 ```
+
+Also: `harness({ dryRun: true, store, home })`, `t.swap(io, fake)` (undone at the end), `t.net`
+(fake UDP and WebSocket), `t.until(predicate)`, `t.stop`/`t.reload`/`t.meta`/`t.health`,
+`t.mqtt.on(filter, reply)`, `t.http.sequence`/`remove`, `device.silent()`, and a chat stand-in
+that fails, waits and takes presses (`chat.failing()`, `chat.delay(ms)`, `chat.press(data)`,
+`chat.command("/x")`). Every fake records its calls: `chat.of("send")`, `chat.order()`, `chat.since(chat.mark())`.
 
 Test every rule: the behaviour, its edge cases, and the restart case. Test names say what happens,
 in plain words. Debugging a failure: [DEVELOPER.md](DEVELOPER.md#read-a-failing-test).

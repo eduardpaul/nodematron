@@ -4,7 +4,7 @@
 // It wakes exactly when dark changes (or the date does), not on a polling tick, and publishes
 // only when something changed. "Today" is the sun's day at the house (solar midnight to solar
 // midnight): no time zone data needed, which saves 5-8 MB; dark does not depend on it.
-import { type Ctx, defineService } from "../runtime/host.ts";
+import { type CtxOf, defineService } from "../runtime/host.ts";
 import {
   combineLatest,
   distinctUntilChanged,
@@ -18,14 +18,6 @@ import { solarDate, solarMidnightAfter, sunDay } from "../runtime/solar.ts";
 
 type Place = { latitude: number; longitude: number };
 const iso = (t: number | null | undefined) => (t == null ? null : new Date(t).toISOString());
-// Per running instance (not module globals: tests and reloads get their own).
-type Local = { place: Place | null; nextAt: number; kick$: InstanceType<typeof Subject<void>> };
-const locals = new WeakMap<object, Local>();
-const L = (ctx: Ctx): Local => {
-  let l = locals.get(ctx);
-  if (!l) locals.set(ctx, (l = { place: null, nextAt: 0, kick$: new Subject<void>() })); // place: the location it last computed for; nextAt: when something changes next; kick$: after each update, plan the next wake-up
-  return l;
-};
 
 // Dark now, and the dark periods around: from sunset + margin to the next sunrise - margin.
 export function compute(p: Place, margin: number, now = Date.now()) {
@@ -49,10 +41,10 @@ export function compute(p: Place, margin: number, now = Date.now()) {
   return { real, today, night, next };
 }
 
-function update(ctx: Ctx) {
-  const l = L(ctx);
+function update(ctx: CtxOf<typeof sun>) {
+  const l = ctx.local;
   if (!l.place) return;
-  const c = compute(l.place, ctx.store.marginMinutes * 60e3);
+  const c = compute(l.place, ctx.settings.marginMinutes * 60e3);
   const dark = ctx.state.override ?? c.real;
   const next = {
     dark,
@@ -73,7 +65,7 @@ function update(ctx: Ctx) {
   l.kick$.next();
 }
 
-export default defineService({
+const sun = defineService({
   id: "sun",
   kind: "service",
   title: "Sun",
@@ -107,7 +99,32 @@ export default defineService({
     },
     override: { type: "boolean", nullable: true, doc: "dark forced by hand; null = the real sun" },
   },
-  store: { marginMinutes: 30 },
+  settings: {
+    marginMinutes: {
+      type: "number",
+      default: 30,
+      min: -120,
+      max: 120,
+      live: true,
+      doc: "Minutes after sunset (and before sunrise) that still count as day",
+    },
+  },
+  // per running instance: the place it last computed for, when something changes next, and a
+  // kick after each update to plan the next wake-up
+  local: () => ({
+    place: null as Place | null,
+    nextAt: 0,
+    kick$: new Subject<void>(),
+  }),
+  // version 1: the margin moved from the store (and a `config` command) into a setting
+  storeVersion: 1,
+  migrate: ({ marginMinutes, ...rest }: any) => ({
+    ...rest,
+    $settings: {
+      ...rest.$settings,
+      ...(typeof marginMinutes === "number" && marginMinutes !== 30 ? { marginMinutes } : {}),
+    },
+  }),
   events: { changed: { doc: "Dark or day changed", payload: { dark: { type: "boolean" } } } },
   commands: {
     override: {
@@ -119,15 +136,9 @@ export default defineService({
         return { dark: ctx.state.dark };
       },
     },
-    config: {
-      doc: "Minutes after sunset (and before sunrise) that still count as day",
-      args: { marginMinutes: { type: "number", min: -120, max: 120, required: true } },
-      run(ctx, { marginMinutes }) {
-        ctx.setStore({ marginMinutes });
-        update(ctx);
-        return { marginMinutes, dark: ctx.state.dark };
-      },
-    },
+  },
+  onSettings(ctx) {
+    update(ctx);
   },
   setup(ctx) {
     const place$ = ctx.state$("home").pipe(
@@ -136,7 +147,7 @@ export default defineService({
     );
     // at once for a new place; otherwise at the next change, planned again after each update
     const key = (p: Place | null) => JSON.stringify(p);
-    const l = L(ctx);
+    const l = ctx.local;
     const wake$ = combineLatest([place$, l.kick$.pipe(startWith(undefined))]).pipe(
       switchMap(([p]) =>
         timer(key(p) === key(l.place) ? Math.max(0, l.nextAt - Date.now()) + 50 : 0).pipe(
@@ -150,3 +161,5 @@ export default defineService({
     });
   },
 });
+
+export default sun;

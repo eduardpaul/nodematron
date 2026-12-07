@@ -416,7 +416,16 @@ export class Instance {
           throw new Error(`storeVersion ${this.spec.storeVersion} without migrate()`);
         const { $timers, $settings, $seeded, $watchdogs, $outbox } = this.store;
         const migrated = this.spec.migrate(structuredClone(this.store), from) || {};
-        this.store = { ...migrated, $timers, $settings, $seeded, $watchdogs, $outbox };
+        // a migration may move a store value into a setting (tuning that was kept in the store)
+        const moved = migrated.$settings && typeof migrated.$settings === "object";
+        this.store = {
+          ...migrated,
+          $timers,
+          $settings: moved ? migrated.$settings : $settings,
+          $seeded,
+          $watchdogs,
+          $outbox,
+        };
         for (const k of Object.keys(this.store))
           if (this.store[k] === undefined) delete this.store[k];
         this.log.info(`store migrated from version ${from} to ${this.spec.storeVersion}`);

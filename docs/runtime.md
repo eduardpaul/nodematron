@@ -10,8 +10,14 @@ guarantee below is a test with a fake clock and an in-memory broker (`test/unit/
 - Starts with the broker down and waits for it; reconnects, and says again that it is online.
 - A second runtime with the same `RUNTIME_ID` refuses to start; a service another runtime runs is
   not started twice.
-- A service whose setup throws stops with `$status: error`; the others run. A hot reload that fails
-  keeps the previous version running.
+- A service whose setup throws stops with `$status: error`, and nothing it started runs: no handler,
+  no publish. The others run. A hot reload that fails keeps the previous version running.
+- A changed helper (`lib/x.ts`) reloads only the services that import it, directly or through
+  another helper. With `WATCH=check` a file with type errors is not loaded; each reload's result is
+  retained on `$runtime/<id>/reload`.
+- Without what `requires` names (settings, secrets), a service stays idle with the reason in
+  `state.error`, and its commands are refused with it.
+- A contract it `provides` is checked at start; a service that lacks what it promises does not start.
 - Services that are gone stop being advertised (`$meta`, `$status` cleared); their state stays.
 
 **Turns and commands**
@@ -21,7 +27,10 @@ guarantee below is a test with a fake clock and an in-memory broker (`test/unit/
   calling its own command is refused with a clear error.
 - A retained command is refused and cleared; a repeated correlation id runs once.
 - Arguments are validated recursively against `$meta`, with no prototype keys.
-- `ctx.call` waits until its target is running (10 s), so start order does not lose calls.
+- `ctx.call` waits until its target is running (10 s), so start order does not lose calls. A failure
+  has a `code` (`timeout`, `not_running`, `refused`, `failed`, `stopped`).
+- An equal `setState` sends nothing (unless `alwaysPublish`); a store changed in place is saved at the
+  end of the turn. `ctx.every` and `ctx.loop` never run two rounds at once.
 
 **Time**
 - Durable timers survive `kill -9` and fire once when overdue; a failing one is retried with
@@ -34,16 +43,20 @@ guarantee below is a test with a fake clock and an in-memory broker (`test/unit/
 - The old instance's late answers change nothing: its state, store, timers, events and publishes are
   ignored; its HTTP requests in flight are cancelled.
 - Its cleanups (`ctx.onStop`, last first, then `stop()`) are awaited before the new instance starts,
-  at most 5 s in all. A clean stop (SIGTERM) writes pending state and marks every service `offline`.
+  at most 5 s in all; `ctx.signal` aborts, and links, loops, UDP and WebSocket transports close. A
+  clean stop (SIGTERM) writes pending state and marks every service `offline`.
+- `volatile` state fields are reset when a service stops and when it starts after a crash.
 
 **Watchdogs, settings, outside world**
 - Watchdogs restart a service (or call `recover`) at most once per `minRestartMs`, kept across a
   crash; each trip is an event and shows in `$health`.
-- Settings are validated, kept across crashes, and a change restarts the service; a preset is
-  applied once.
+- Settings are validated (types, formats, `validateSettings`), kept across crashes, and a change
+  restarts the service, or changes `ctx.settings` in place for `live` ones; a preset is applied once.
+- A durable notice (`notify` with `durable`) waits in `$outbox` and is tried again across restarts.
 - `ctx.http`, `ctx.secret`, `ctx.env` and HTTP `routes` run in the service's turn, and tests replace
-  them. `DRY_RUN=1` computes everything and sends nothing outside the root (MQTT, non-GET HTTP, UDP,
-  WebSocket).
+  them. `DRY_RUN=1` computes everything and sends nothing outside the root (MQTT, non-GET HTTP
+  unless marked `read: true`, UDP, WebSocket, links); a blocked request answers `dryRun: true`.
+- A route's body is refused with 413 before it is read when it is over its `maxBytes`.
 
 **Broker quirks absorbed** (services never see them): one copy per matching subscription
 (MQTT 5 subscription identifiers), no retained message for a second subscriber (a last-value cache),
@@ -78,11 +91,10 @@ The plan, in order, with what each item answers: [roadmap.md](roadmap.md).
 
 - **Broker ACLs.** Commands can declare `access: "owner"`, but the broker does not enforce who may
   publish what.
-- **Honest liveness after `kill -9`.** A clean stop marks services `offline`; after a crash only
-  `$runtime/<id>/status` (the last will) tells, and a service's `$status` stays `online`.
+- **Liveness of `$status` after `kill -9`.** A clean stop marks services `offline`, and `volatile`
+  state resets; after a crash only `$runtime/<id>/status` (the last will) tells, and a service's
+  `$status` stays `online` until the runtime is back.
 - **A durable trace.** `trace` keeps the last 5000 messages in memory and explains the latest state.
-- **Structured reload results and per-service logs.** The studio reads its own runtime's log lines.
-- **Contract schemas** (`light`, `climate`: common fields and commands), so code and UIs can work
-  with "any light".
+- **More contracts.** `notifier`, `chat`, `device` and `light` exist; `climate` and others do not.
 - **Hot reload memory.** Each reload keeps the old module in memory; fine for editing, a process
   restart after very many reloads.

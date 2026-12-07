@@ -15,6 +15,10 @@ A service is one file that calls `defineService`. Everything it offers is on MQT
 | `home/<id>/$status` | yes | `online` / `offline` / `error` |
 | `home/<id>/$health` | yes | Turns, failures, last error, watchdogs |
 | `home/<id>/$wiring` | yes | What it actually listened to, called, emitted and published while running |
+| `home/<id>/$summary` | yes | One line for people about the state, from the spec's `summary` |
+| `home/<id>/$log` | no | The service's own log lines (warnings and errors) |
+| `home/<id>/$outbox` | yes | Notices waiting to be sent again (`notify` with `durable`) |
+| `home/$runtime/<rid>/reload` | yes | What the last hot reload did: which services, which errors |
 | `home/$runtime/<rid>/status` | yes | The runtime's own status (its last will says `offline`) |
 
 Devices, integrations, chats and the runtime itself are services too. A specialization is a
@@ -30,22 +34,36 @@ payloads stay plain JSON for any other client. Foreign topics: `ctx.on("mqtt:<to
 A command is an MQTT 5 request with a response topic and correlation data; the answer is
 `{ ok: true, value }` or `{ ok: false, error }`. Arguments are validated against `$meta`
 (recursively, unknown fields refused). A repeated correlation id runs once and gets the same
-answer. A command knows who called it (`from`) and who asked first (`by`, `via`); one marked
-`access: "owner"` is for the administrator (chat services hide it from other users). One declaration becomes:
+answer. A command knows who called it (`meta.from`) and who asked first (`meta.by`, `meta.via`,
+passed as `ctx.call(id, cmd, args, { by, via })`); one marked `access: "owner"` is for the
+administrator (chat services hide it from other users). A failed call throws a `CallError` with a
+`code` (`timeout`, `not_running`, `refused`, `failed`, `stopped`) and the reason. An argument may
+have a `default`. One declaration becomes:
 
-- `home/porch/cmd/config` for anything on MQTT
-- `ctl call porch config seconds=60`
+- `home/porch/cmd/on` for anything on MQTT
+- `ctl call porch on minutes=5`
 - a form in the studio
-- an LLM tool (`ctl tools` prints the definitions)
-- a chat command, if your chat service passes commands on
+- an LLM tool (`toolsFromMeta` in `runtime/tools.ts`; `ctl tools` prints them). A command's `kind`
+  (`action`, `query`, `config`, `internal`) says which surfaces offer it
+- a chat command, if your chat service passes commands on, and a chat command or button declared
+  in the spec's `chat` (routed by `integrations/lib/chat.ts`)
+- an HTTP route, with `route: "POST /hooks/x"` on the command
 
 ## Settings
 
 Configuration (addresses, chat ids, durations, feature switches) is declared in `settings`, typed,
 with a default and a doc, and read as `ctx.settings`. The runtime adds a `settings` command (studio,
 `ctl call x settings k=v`, a chat), keeps values in `$store.$settings`, validates them, and restarts
-the service when one changes (or calls `onSettings`). `null` puts back the default;
+the service when one changes (or calls `onSettings`). A setting marked `live: true` changes
+`ctx.settings` in place, with no restart: tuning (durations, thresholds) belongs there, not in a
+`config` command over the store. Formats `time` ("HH:MM"), `datetime` and `url` (normalised), and a
+`pattern`, are checked; `validateSettings(settings)` refuses a combination with a reason; a setting
+with `fromHome` falls back to the house's value in `home`. `null` puts back the default;
 `SETTINGS_FILE` seeds settings nobody has set yet.
+
+`requires: { settings: ["host"], secrets: ["TOKEN"] }` keeps a service idle without them: its
+`setup` does not run, `state.error` says what is missing, its commands are refused with the
+reason, and `$meta` lists the secrets it needs.
 
 ## Secrets
 
@@ -59,11 +77,16 @@ decides whether it can run without it.
 
 - `timers: { off(ctx, data) {…} }` with `ctx.timer("off").in(ms)` / `.at(time)` / `.cancel()`:
   durable (kept in `$store`), they survive a restart and fire once if overdue. Setting the same name
-  again moves it. A handler that throws is retried after 5 s, doubling to 5 min.
+  again moves it. A handler that throws is retried after 5 s, doubling to 5 min. With a key,
+  `ctx.timer("remind", noticeId)` is one timer per key; the handler gets the key.
 - `schedules: { nightly: { cron: "10 3 * * *", run(ctx) {…} } }`: cron in local time (`TZ`),
   durable, a missed run caught up once.
 - RxJS timers and `ctx.every` are in memory: use them to *recognise* things (debounce, "lasts 1 s"),
   never for something that must *happen* later.
+- `wakeAt(ctx, "tick", [t1, t2, null])` (`integrations/lib/holds.ts`) sets one durable timer at the
+  earliest of several deadlines, or cancels it when none is left. It serves holds, and anything with
+  several deadlines; `integrations/lib/time.ts` adds `nextAt("06:30")`, `inWindow(from, to)`,
+  `windowEdge` and `since(store, key, condition)` ("has lasted N minutes", across restarts).
 
 ## Holds
 
@@ -72,6 +95,61 @@ time; one decision looks at every reason that still holds and acts only when the
 one durable timer wakes the service at the next end. Helpers: `integrations/lib/holds.ts` (`hold`,
 `release`, `active`, `first`, `until`, `wakeAt`); an example: the `porch` service in
 `integrations/lib/holds.test.ts`.
+
+## Work outside the turn
+
+A turn should be short. What waits on the outside world runs beside it, and brings its result back
+into a turn of its own:
+
+| | |
+|---|---|
+| `ctx.background(work, then)` | `work` outside the turn; `then` gets `{ ok, value }` or `{ ok: false, error }` in a turn, not if the service stopped |
+| `ctx.sleep(ms)` | a pause outside the turn; `false` if the service stopped |
+| `ctx.loop(name, { every, work, run, backoff, beat })` | a poll loop: rounds never overlap, `work` outside the turn, `run` in it, backoff on failure, a watchdog beat, `.now()` to refresh |
+| `ctx.link(name, { connect, watch, check, close, up, down })` | a connection kept up: reconnect with backoff, `connected` and `error` in state, closed politely on stop, down in a dry run |
+| `ctx.until(id, predicate, ms)` | waits for another service's state, without holding the turn |
+| `ctx.signal`, `ctx.alive` | an `AbortSignal` and a flag for the service's end |
+| `ctx.udp()`, `ctx.ws(url)`, `ctx.http.request(url, { as: "stream", insecure })` | transports the runtime closes on stop, blocks in a dry run, and the harness fakes (`t.net`) |
+
+`integrations/lib/turns.ts` is a thin layer over these for older code.
+
+## The service's own memory and types
+
+- `local: () => ({ sockets: [] })` in the spec: `ctx.local`, fresh on each start, typed, never on
+  the broker. It replaces a `WeakMap` keyed by `ctx`.
+- `volatile: { connected: false }`: state fields that only hold while the service runs, reset when it
+  stops and when it starts after a crash.
+- `storeVersion: 2` with `migrate(store, from)`: an older retained store is migrated once, at start.
+- `alwaysPublish: true`: every `setState` is sent, also an equal one (a device mirror, where a
+  report is news). Otherwise an equal patch sends nothing, and a store changed in place is saved at
+  the end of the turn.
+- `changes: ["state"]`: each change of those fields is a `changed { field, value, before }` event.
+- `summary: (s) => s.on ? "On" : "Off"`: `$summary`, one line for people.
+- `CtxOf<typeof service>` types a helper's `ctx` like the service's own.
+
+## Files and addresses
+
+`ctx.blob(buffer, { type, ttlMs })` serves a file (a snapshot, a clip) on the runtime's HTTP server
+for a while and answers its URL; `ctx.url(path, { public })` is an address on that server, local or
+`PUBLIC_URL`'s. A route may be `{ body, query, maxBytes, run }`: the body and query are validated, and a body over
+`maxBytes` (1 MB) is refused with 413 before it is read.
+
+## People
+
+`ctx.notify(text, { to: "owner" | "house" | chatId, buttons, photo, silent, durable })` reaches
+every notifier that takes that audience and answers where it went; `ctx.notices.edit(sent, { text })`
+and `ctx.notices.delete(sent)` change it later. With `durable`, a notice that fails waits in
+`$outbox` and is tried again, across restarts. `integrations/lib/alerts.ts` tells once, reminds,
+respects quiet hours, and says when it is over. `home` keeps the house's facts: people, the owner,
+quiet hours, who is at home, shared addresses.
+
+## Contracts
+
+`provides: ["light"]` is checked at start against the contract in `runtime/contracts.ts`
+(`notifier`, `chat`, `device`, `light`): a service that lacks a required command or state field
+does not start, with the reason. `Providing<"light">` types the ids of every service that provides
+it. `integrations/lib/drive.ts` drives devices: an order confirmed from the device's state,
+retried, and reported; "switch off only what it switched on"; leases lent to another service.
 
 ## Watchdogs
 
@@ -111,5 +189,7 @@ by `types`), device state from Zigbee2MQTT exposes, event payloads, command `arg
 `gen-types` (or a runtime with `TYPES_OUT`, or `ctl types`) turns them into `<dir>/services.d.ts`, so
 `ctx.call("device/porch-light", "toggle")`, a wrong enum, an unknown argument or a state typo are
 compile errors (`test/types-check.ts` keeps them so). Inside a service, `defineService` types its
-own state, store, events and command arguments without generation. Not typed yet: a command's
-return value against `returns`, helpers that take an untyped `Ctx`, and contracts ("any light").
+own state, store, events, settings, `local` and command arguments without generation; a call's
+result is typed from the target's `returns`; `CtxOf<typeof service>` types helpers, and
+`Providing<"light">` the services of a contract. In tests, typed results are opt-in:
+`declare module "../runtime/testing.ts" { interface HarnessConfig { typed: true } }`.

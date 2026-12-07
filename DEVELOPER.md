@@ -39,8 +39,12 @@ npm run fix                              # format, sort imports, apply safe lint
 npm run lint                             # the same, checking only: exits 1 on a difference
 ```
 
-Biome (`biome.jsonc`) formats TypeScript, JavaScript, JSON and CSS, and covers a services directory
-at the top level too; `.editorconfig` covers the rest (Markdown, YAML, shell). In VS Code, the
+Biome (`biome.jsonc`) formats TypeScript, JavaScript, JSON and CSS in the framework's directories;
+`.editorconfig` covers the rest (Markdown, YAML, shell). A services directory is checked as a whole
+with `npm run check -- <dir>` (format and lint, a review of its code, its types with the devices of
+`<dir>/testdata/bridge-devices.json` if present, its tests); `--fix` writes the fixes, and
+`--no-format` leaves out format and lint for a directory with its own style. `npm run check` alone
+checks the framework. In VS Code, the
 recommended Biome extension formats on save (`.vscode/settings.json`). A rule that is wrong for one
 line: `// biome-ignore lint/<group>/<rule>: <why>`.
 
@@ -106,9 +110,13 @@ on loopback).
 ## Hot reload
 
 With `WATCH=1` (`dev`, `dev:start`, the container), saving a service restarts only it, with its
-state and timers. Saving a helper (`lib/`, `_x.ts`) or a file in `integrations/` restarts the
-process. A file that does not load leaves the previous version running, and the log says
-`reload x.ts failed, the previous version keeps running: <file:line: error>`.
+state and timers. Saving a helper (`lib/x.ts`, `_x.ts`) reloads only the services that import it,
+directly or through another helper; a file in `integrations/` restarts the process. `<dir>/tools/`
+(scripts run by hand) is not watched. With `WATCH=check` a saved file is type-checked first, and
+one with errors is not loaded. A file that does not load leaves the previous version running, and
+the log says `reload x.ts failed, the previous version keeps running: <file:line: error>`. Each
+reload's result is retained on `home/$runtime/<id>/reload`, and a service's warnings and errors
+on `home/<id>/$log`.
 
 ## Inspect it with ctl
 
@@ -154,7 +162,11 @@ Exit codes: 0 ok; 1 refused or unhealthy; 2 usage error, unknown service, or no 
 
 ## Live checks
 
-Against the dev broker, not in CI: `.tools/bun test/rx.ts` (the stream layer),
+`.tools/bun tools/e2e-starter.ts` runs the starter in a real runtime on the dev broker (CI starts one) and checks it end to end
+(CI runs it). Against the dev broker, not in CI: `.tools/bun test/rx.ts` (the stream layer),
 `.tools/bun test/studio.ts` (the studio end to end), `.tools/bun test/scale.ts 50` (the memory cost
 of 50 more automations). `.tools/bun studio/cli.ts summary services` prints what each service does,
 read from its code.
+
+To write a live check of your own, `runtime/live.ts` has the parts: `spawnRuntime` (a runtime on
+the dev broker, `DRY_RUN=1` by default), `cleanRoot`, `waitFor`, `freePort` and `checks`.

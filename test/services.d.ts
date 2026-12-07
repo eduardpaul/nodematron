@@ -514,14 +514,14 @@ declare module "../runtime/host.ts" {
         sunset: string | null;
       };
       commands: {
-        /** Minutes after sunset (and before sunrise) that still count as day */
-        config: { args: {
-          /** -120..120 */
-          marginMinutes: number;
-        }; returns: any };
         /** Pretend it is dark (true) or day (false); null goes back to the real sun */
         override: { args: {
           dark: boolean | null;
+        }; returns: any };
+        /** Settings: give the ones to change (null: back to the default); answers them all. A change restarts the service, unless the setting is live. */
+        settings: { args: {
+          /** Minutes after sunset (and before sunrise) that still count as day -120..120 */
+          marginMinutes?: number | null;
         }; returns: any };
       };
       events: {

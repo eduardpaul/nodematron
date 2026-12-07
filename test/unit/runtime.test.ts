@@ -1621,6 +1621,26 @@ test("timers by key: one durable timer per key; storeVersion migrates an older s
   assert.deepEqual(t.store("coll").visits, { a: 1, b: 1 }, "migrated once, not again");
 });
 
+test("storeVersion: a migration can move a value from the store into a setting, once", async () => {
+  const t = await harness({ store: { tuned: { minutes: 9, $settings: {} } } });
+  const tuned = defineService({
+    id: "tuned",
+    settings: { minutes: { type: "number", default: 5, live: true, doc: "" } },
+    storeVersion: 1,
+    migrate: ({ minutes, ...rest }: any) => ({
+      ...rest,
+      $settings: { ...rest.$settings, ...(minutes !== undefined ? { minutes } : {}) },
+    }),
+    commands: { minutes: { doc: "", run: (ctx) => ctx.settings.minutes } },
+  });
+  await t.start(tuned);
+  assert.equal(await t.call("tuned", "minutes"), 9, "the stored value is now the setting");
+  assert.equal(t.store("tuned").minutes, undefined, "and gone from the store");
+  await t.call("tuned", "settings", { minutes: 3 });
+  await t.restart();
+  assert.equal(await t.call("tuned", "minutes"), 3, "migrated once: a later change stays");
+});
+
 test("ctx.blob hands out a file by URL on the runtime's server", async () => {
   const t = await harness({ env: { PUBLIC_URL: "https://home.example.org/" } });
   let urls: any = {};
