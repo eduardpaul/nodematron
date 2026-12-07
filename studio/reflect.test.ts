@@ -62,13 +62,13 @@ test("a check on another service's state reads as that service (only if sun.dark
 
 test("registrations under an if or a loop say so, and loops over a constant list expand", () => {
   const m = model("patterns.ts");
-  const compat = handler(m, "luz/cmd");
+  const compat = handler(m, "light/cmd");
   assert.match(conds(compat), /COMPAT_TOPICS/);
   assert.deepEqual(
     fx(compat).map((e) => e.target),
-    ["luz/state"],
+    ["light/state"],
   );
-  assert.equal(fx(compat)[0].wiring, "out:mqtt:luz/state");
+  assert.equal(fx(compat)[0].wiring, "out:mqtt:light/state");
   const loop = handler(m, "hap/a");
   assert.deepEqual(
     loop.triggers.map((t) => t.target),
@@ -109,7 +109,7 @@ test("a function whose first parameter is not a ctx is not taken for the service
 });
 
 test("the edges of the house: inputs, outputs, and dynamic targets kept as 'any (dynamic)'", () => {
-  const ms = ["patterns.ts", "telegram.ts", "sun.ts", "doorbell.ts", "entrada.ts"].map(model);
+  const ms = ["patterns.ts", "telegram.ts", "sun.ts", "doorbell.ts", "entrance.ts"].map(model);
   const es = edges(ms);
   const has = (from: string, to: string) => es.some((e) => e.from === from && e.to === to);
   assert.ok(
@@ -118,7 +118,7 @@ test("the edges of the house: inputs, outputs, and dynamic targets kept as 'any 
   assert.ok(
     has("patterns", "notifier") &&
       has("patterns", "http:ping.example.com") &&
-      has("patterns", "mqtt:luz/state"),
+      has("patterns", "mqtt:light/state"),
   );
   const dyn = es.filter((e) => e.owner === "telegram" && (e.to === DYNAMIC || e.from === DYNAMIC));
   assert.ok(dyn.length >= 1, "telegram calls whatever service a /command names");
@@ -221,4 +221,36 @@ export default defineService({ id: "y", kind: "automation", state: {},
   assert.ok(
     fx(m.handlers.find((x) => x.kind === "setup")!).some((e) => e.target === "device/b.set"),
   );
+});
+
+test("the service kit reads without warnings: a loop's and a link's callbacks are handlers with their effects", () => {
+  const m = reflect(
+    "kit.ts",
+    `import { defineService } from "../runtime/host.ts";
+export default defineService({
+  id: "kit", local: () => ({ n: 0 }), volatile: { connected: false }, requires: { settings: ["host"] },
+  changes: ["on"], summary: (s) => "x", storeVersion: 1, migrate: (s) => s, alwaysPublish: true,
+  settings: { host: { type: "string", doc: "", live: true } },
+  state: { on: false, connected: false },
+  setup(ctx) {
+    ctx.loop("poll", { every: 1000, async work() { return 1; }, run: () => ctx.setState({ on: true }) });
+    ctx.link("tv", { connect: async () => ctx.ws("wss://tv.local:3001", { insecure: true }), up: () => ctx.call("lamp", "set", {}) });
+    ctx.until("sun", (s) => s.dark, 1000);
+    ctx.latest("sun");
+    ctx.udp().send("x", 1, "192.0.2.1");
+    if (ctx.alive && !ctx.signal.aborted) ctx.beat("x");
+    ctx.onStop(() => {});
+  },
+});`,
+  );
+  assert.deepEqual(m.errors, []);
+  assert.deepEqual(
+    (m as any).warnings.map((w: any) => w.message),
+    [],
+  );
+  const loop = m.handlers.find((h) => h.label.includes("loop poll"))!;
+  assert.ok(loop.fn?.effects.some((e) => e.kind === "set"));
+  const link = m.handlers.find((h) => h.label.includes("link tv"))!;
+  const effects = link.fn?.effects.map((e) => e.kind) || [];
+  assert.ok(effects.includes("ws") && effects.includes("call"), effects.join(", "));
 });

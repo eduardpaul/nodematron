@@ -21,7 +21,7 @@ declare module "../runtime/host.ts" {
           /** 1..1440 */
           minutes?: number;
         }; returns: any };
-        /** Settings: give the ones to change (null: back to the default); answers them all. A change restarts the service. */
+        /** Settings: give the ones to change (null: back to the default); answers them all. A change restarts the service, unless the setting is live. */
         settings: { args: {
           /** The light: a Zigbee2MQTT device is device/<its friendly name> */
           light?: string | null;
@@ -37,7 +37,7 @@ declare module "../runtime/host.ts" {
         };
       };
     };
-    /** Casa: Where the house is: the location sun, weather and others use. */
+    /** Home: The house's facts: where it is, who lives in it (and who the owner is), its quiet hours, shared addresses, and who is at home. */
     "home": {
       kind: "config";
       provides: never;
@@ -47,23 +47,68 @@ declare module "../runtime/host.ts" {
         /** east positive (°) -180..180 */
         longitude: number;
         name: string;
+        /** the person who runs the house (an id in people) */
+        owner: string | null;
+        /** who lives here, by id */
+        people: Record<string, {
+          /** where they are told (a chat id) */
+          chat?: any;
+          name: string;
+        }>;
+        /** who is at home now (ids) */
+        present: Array<string>;
+        /** quiet hours (HH:MM to HH:MM, may cross midnight): nothing that makes a sound */
+        quiet: {
+          from: string;
+          to: string;
+        } | null;
         /** IANA time zone, e.g. Europe/Madrid */
         timezone: string;
+        /** addresses the services share, by name (media, cameras…) */
+        urls: Record<string, string>;
       };
       commands: {
-        /** Change the house's name or location */
+        /** Add or change a person (remove: true takes them out) */
+        person: { args: {
+          chat?: any;
+          id: string;
+          name?: string;
+          remove?: boolean;
+        }; returns: any };
+        /** Someone came home or left */
+        presence: { args: {
+          home: boolean;
+          who: string;
+        }; returns: any };
+        /** Change the house's name, location, owner, quiet hours or shared addresses */
         set: { args: {
           /** -90..90 */
           latitude?: number;
           /** -180..180 */
           longitude?: number;
           name?: string;
+          owner?: string | null;
+          quiet?: {
+            from: string;
+            to: string;
+          } | null;
           timezone?: string;
+          /** replaces them all */
+          urls?: Record<string, string>;
         }; returns: any };
       };
-      events: {};
+      events: {
+        /** Someone came home */
+        arrived: {
+          who: string;
+        };
+        /** Someone left */
+        left: {
+          who: string;
+        };
+      };
     };
-    /** Sol: Whether it is dark at the house, and today's sun times. Computed locally from home's location. */
+    /** Sun: Whether it is dark at the house, and today's sun times. Computed locally from home's location. */
     "sun": {
       kind: "service";
       provides: never;

@@ -3,8 +3,8 @@
 // Fast enough to run on every save.
 //   bun test/run.ts                      all
 //   bun test/run.ts services/            only your automations' tests (a word matches paths)
-//   bun test/run.ts luz                  files whose path contains "luz" (if none: test names containing it)
-//   bun test/run.ts luz restart          in those files, the tests whose name contains "restart"
+//   bun test/run.ts sun                  files whose path contains "sun" (if none: test names containing it)
+//   bun test/run.ts sun restart          in those files, the tests whose name contains "restart"
 //   bun test/run.ts path/to/x.test.ts    that file, wherever it is (a scratch test in .run/)
 //   bun test/run.ts --watch [filters]    again on every save in those directories or test/
 //   node test/run.ts                     same on Node

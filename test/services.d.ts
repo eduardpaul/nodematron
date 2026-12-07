@@ -37,12 +37,16 @@ declare module "../runtime/host.ts" {
           /** default: all it can report on request */
           fields?: Array<"state" | "brightness" | "color_temp" | "color_temp_startup" | "color" | "power_on_behavior">;
         }; returns: any };
-        /** Set garden-light: state, brightness, color_temp, color_temp_startup, color, transition, effect, power_on_behavior */
+        /** Ask garden-light to report everything it can now (the device contract's refresh) */
+        refresh: { args: {}; returns: any };
+        /** Set garden-light: state, brightness, color_temp, color_temp_startup, color, transition, effect, power_on_behavior, level, fade */
         set: { args: {
           /** Brightness of this light 0..254 */
           brightness?: number;
           /** Color of this light expressed as hue/saturation */
           color?: {
+            /** a colour as #rrggbb */
+            hex: string;
             hue: number;
             saturation: number;
             x: number;
@@ -52,8 +56,16 @@ declare module "../runtime/host.ts" {
           color_temp?: number;
           /** Color temperature after cold power on of this light (mired) 153..556 */
           color_temp_startup?: number;
+          /** answer once the device reports the new values ({ confirmed }) */
+          confirm?: boolean;
+          /** how long to wait (5000) 100..30000 */
+          confirmMs?: number;
           /** Triggers an effect on the light (e.g. make light blink for a few seconds) */
           effect?: "blink" | "breathe" | "okay" | "channel_change" | "finish_effect" | "stop_effect" | "colorloop" | "stop_colorloop";
+          /** fade time (transition) (s) 0..300 */
+          fade?: number;
+          /** brightness in percent (%) 0..100 */
+          level?: number;
           /** Controls the behavior when the device is powered on after power loss */
           power_on_behavior?: "off" | "on" | "toggle" | "previous";
           /** On/off state of this light */
@@ -61,6 +73,7 @@ declare module "../runtime/host.ts" {
           /** fade time (s) 0..300 */
           transition?: number;
         }; returns: {
+          confirmed?: boolean;
           sent: Record<string, any>;
         } };
       };
@@ -121,8 +134,14 @@ declare module "../runtime/host.ts" {
           /** default: all it can report on request */
           fields?: Array<"battery" | "temperature" | "fault_state" | "muted" | "temporary_mute" | "heartbeat_indicator" | "interconnectable" | "smoke_level" | "smoke_unit" | "chamber_contamination" | "link_available" | "siren_for_automation_only" | "temperature_offset" | "reported_packages" | "rejoin_count" | "reboot_count">;
         }; returns: any };
+        /** Ask kitchen-smoke to report everything it can now (the device contract's refresh) */
+        refresh: { args: {}; returns: any };
         /** Set kitchen-smoke: identify, trigger_selftest, temporary_mute, heartbeat_indicator, siren_for_automation_only, temperature_offset */
         set: { args: {
+          /** answer once the device reports the new values ({ confirmed }) */
+          confirm?: boolean;
+          /** how long to wait (5000) 100..30000 */
+          confirmMs?: number;
           /** Enable/disable the indicator on product */
           heartbeat_indicator?: "true" | "false";
           /** Initiate device identification */
@@ -136,6 +155,7 @@ declare module "../runtime/host.ts" {
           /** Trigger alarm self-check. */
           trigger_selftest?: "test";
         }; returns: {
+          confirmed?: boolean;
           sent: Record<string, any>;
         } };
       };
@@ -175,12 +195,16 @@ declare module "../runtime/host.ts" {
           /** default: all it can report on request */
           fields?: Array<"state" | "brightness" | "color_temp" | "color_temp_startup" | "color" | "power_on_behavior">;
         }; returns: any };
-        /** Set porch-light: state, brightness, color_temp, color_temp_startup, color, transition, effect, power_on_behavior */
+        /** Ask porch-light to report everything it can now (the device contract's refresh) */
+        refresh: { args: {}; returns: any };
+        /** Set porch-light: state, brightness, color_temp, color_temp_startup, color, transition, effect, power_on_behavior, level, fade */
         set: { args: {
           /** Brightness of this light 0..254 */
           brightness?: number;
           /** Color of this light expressed as hue/saturation */
           color?: {
+            /** a colour as #rrggbb */
+            hex: string;
             hue: number;
             saturation: number;
             x: number;
@@ -190,8 +214,16 @@ declare module "../runtime/host.ts" {
           color_temp?: number;
           /** Color temperature after cold power on of this light (mired) 153..556 */
           color_temp_startup?: number;
+          /** answer once the device reports the new values ({ confirmed }) */
+          confirm?: boolean;
+          /** how long to wait (5000) 100..30000 */
+          confirmMs?: number;
           /** Triggers an effect on the light (e.g. make light blink for a few seconds) */
           effect?: "blink" | "breathe" | "okay" | "channel_change" | "finish_effect" | "stop_effect" | "colorloop" | "stop_colorloop";
+          /** fade time (transition) (s) 0..300 */
+          fade?: number;
+          /** brightness in percent (%) 0..100 */
+          level?: number;
           /** Controls the behavior when the device is powered on after power loss */
           power_on_behavior?: "off" | "on" | "toggle" | "previous";
           /** On/off state of this light */
@@ -199,6 +231,7 @@ declare module "../runtime/host.ts" {
           /** fade time (s) 0..300 */
           transition?: number;
         }; returns: {
+          confirmed?: boolean;
           sent: Record<string, any>;
         } };
       };
@@ -237,8 +270,14 @@ declare module "../runtime/host.ts" {
           /** default: all it can report on request */
           fields?: Array<"motion_sensitivity" | "detection_interval" | "trigger_indicator">;
         }; returns: any };
+        /** Ask porch-motion to report everything it can now (the device contract's refresh) */
+        refresh: { args: {}; returns: any };
         /** Set porch-motion: motion_sensitivity, detection_interval, trigger_indicator */
         set: { args: {
+          /** answer once the device reports the new values ({ confirmed }) */
+          confirm?: boolean;
+          /** how long to wait (5000) 100..30000 */
+          confirmMs?: number;
           /** Time interval between action detection. Press pairing button right before changing this otherwise it will fail. (s) 2..65535 */
           detection_interval?: number;
           /** Select motion sensitivity to use. Press pairing button right before changing this otherwise it will fail. */
@@ -246,6 +285,7 @@ declare module "../runtime/host.ts" {
           /** When this option is enabled then blue LED will blink once when motion is detected. Press pairing button right before changing this otherwise it will fail. */
           trigger_indicator?: "true" | "false";
         }; returns: {
+          confirmed?: boolean;
           sent: Record<string, any>;
         } };
       };
@@ -317,6 +357,10 @@ declare module "../runtime/host.ts" {
           backlight_mode?: "off" | "low" | "medium" | "high";
           /** Enables/disables physical input on the device */
           child_lock?: "LOCK" | "UNLOCK";
+          /** answer once the device reports the new values ({ confirmed }) */
+          confirm?: boolean;
+          /** how long to wait (5000) 100..30000 */
+          confirmMs?: number;
           /** Temperature setpoint (°C) 5..35 */
           current_heating_setpoint?: number;
           /** The delta between local_temperature (5<t<35)and current_heating_setpoint to trigger Heat (°C) 0.1..10 */
@@ -338,6 +382,7 @@ declare module "../runtime/host.ts" {
           /** Workday setting */
           working_day?: "disabled" | "6-1" | "5-2" | "7";
         }; returns: {
+          confirmed?: boolean;
           sent: Record<string, any>;
         } };
       };
@@ -360,7 +405,7 @@ declare module "../runtime/host.ts" {
         press: any;
       };
     };
-    /** Home: Where the house is: the location sun, weather and others use. */
+    /** Home: The house's facts: where it is, who lives in it (and who the owner is), its quiet hours, shared addresses, and who is at home. */
     "home": {
       kind: "config";
       provides: never;
@@ -370,24 +415,69 @@ declare module "../runtime/host.ts" {
         /** east positive (°) -180..180 */
         longitude: number;
         name: string;
+        /** the person who runs the house (an id in people) */
+        owner: string | null;
+        /** who lives here, by id */
+        people: Record<string, {
+          /** where they are told (a chat id) */
+          chat?: any;
+          name: string;
+        }>;
+        /** who is at home now (ids) */
+        present: Array<string>;
+        /** quiet hours (HH:MM to HH:MM, may cross midnight): nothing that makes a sound */
+        quiet: {
+          from: string;
+          to: string;
+        } | null;
         /** IANA time zone, e.g. Europe/Madrid */
         timezone: string;
+        /** addresses the services share, by name (media, cameras…) */
+        urls: Record<string, string>;
       };
       commands: {
-        /** Change the house's name or location */
+        /** Add or change a person (remove: true takes them out) */
+        person: { args: {
+          chat?: any;
+          id: string;
+          name?: string;
+          remove?: boolean;
+        }; returns: any };
+        /** Someone came home or left */
+        presence: { args: {
+          home: boolean;
+          who: string;
+        }; returns: any };
+        /** Change the house's name, location, owner, quiet hours or shared addresses */
         set: { args: {
           /** -90..90 */
           latitude?: number;
           /** -180..180 */
           longitude?: number;
           name?: string;
+          owner?: string | null;
+          quiet?: {
+            from: string;
+            to: string;
+          } | null;
           timezone?: string;
+          /** replaces them all */
+          urls?: Record<string, string>;
         }; returns: any };
       };
-      events: {};
+      events: {
+        /** Someone came home */
+        arrived: {
+          who: string;
+        };
+        /** Someone left */
+        left: {
+          who: string;
+        };
+      };
     };
     /** Light */
-    "luz": {
+    "light": {
       kind: "service";
       provides: never;
       state: {

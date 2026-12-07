@@ -6,7 +6,7 @@ export default defineService({
   id: "doorbell",
   kind: "device",
   provides: ["device", "doorbell"],
-  title: "Timbre",
+  title: "Doorbell",
   doc: "The front-door doorbell, through HomeKit.",
   state: { lastPress: null, motion: false },
   types: { lastPress: { type: "string", nullable: true, doc: "ISO time of the last press" } },

@@ -1,5 +1,5 @@
 // Sun: whether it is dark, computed here for the house's location (home): no network. Dark is
-// from sunset + margin to sunrise - margin (luz.js's rule: 30 min). Replaces Node-RED's daily
+// from sunset + margin to sunrise - margin (30 min by default). Replaces Node-RED's daily
 // Open-Meteo call: the same times within 8 s (both are computed, see runtime/solar.ts), with
 // no fallback guesses when there is no internet.
 // It wakes exactly when dark changes (or the date does), not on a polling tick, and publishes

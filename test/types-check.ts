@@ -1,7 +1,7 @@
 // Compile-time checks of the generated types (test/services.d.ts) and of defineService.
 // Never run: `npx tsc -p .` fails if a line marked @ts-expect-error stops being an error,
 // or if a correct line becomes one.
-import { defineService, type Providing } from "../runtime/host.ts";
+import { type CtxOf, defineService, type Providing } from "../runtime/host.ts";
 import { filter, map } from "../runtime/rx.ts";
 
 defineService({
@@ -45,7 +45,7 @@ defineService({
     const r = await ctx.call("device/porch-light", "set", { state: "ON", brightness: 120 });
     const sent: Record<string, any> = r.sent;
     // @ts-expect-error a typo in the id
-    await ctx.call("device/luz-entrda", "set", { state: "ON" });
+    await ctx.call("device/porch-ligth", "set", { state: "ON" });
     // @ts-expect-error no such command
     await ctx.call("device/porch-light", "toggle");
     // @ts-expect-error not one of ON | OFF | TOGGLE
@@ -57,7 +57,7 @@ defineService({
     await ctx.call("sun", "override", { dark: null });
     // @ts-expect-error dark is required
     await ctx.call("sun", "override");
-    await ctx.call("luz", "auto"); // no arguments: none needed
+    await ctx.call("light", "auto"); // no arguments: none needed
     await ctx.call(String("device/garden-light") as any, "set", { anything: 1 }); // dynamic: opt out
 
     // ---- streams typed from the source
@@ -107,3 +107,43 @@ defineService({
     const c: "nope"[] = changed;
   },
 });
+
+// ---- the service kit: local memory, defaults and unions in arguments, CtxOf for helpers
+const kit = defineService({
+  id: "types-kit",
+  state: { on: false },
+  store: { visits: {} as Record<string, number> },
+  local: () => ({ hits: 0, sockets: [] as string[] }),
+  settings: { minutes: { type: "number", default: 5, live: true, doc: "" } },
+  commands: {
+    dim: {
+      doc: "",
+      args: {
+        level: { type: "number", default: 50 },
+        to: {
+          type: "union",
+          variants: [{ type: "string" }, { type: "array", of: { type: "string" } }],
+        },
+      },
+      run(ctx, a) {
+        const level: number = a.level; // a default: always given
+        const to: string | string[] | undefined = a.to;
+        ctx.local.hits++;
+        // @ts-expect-error not in local
+        ctx.local.nope = 1;
+        return { level, to };
+      },
+    },
+  },
+});
+type KitCtx = CtxOf<typeof kit>;
+function helper(ctx: KitCtx) {
+  const n: number = ctx.store.visits.a ?? 0;
+  const m: number = ctx.settings.minutes;
+  ctx.setState({ on: n + m > 0 });
+  // @ts-expect-error not in the state
+  ctx.setState({ off: true });
+  const hits: number = ctx.local.hits;
+  return hits;
+}
+void helper;

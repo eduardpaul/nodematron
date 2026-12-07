@@ -87,11 +87,13 @@ export default defineService({
     ctx.on("doorbell/event/press", async () => {
       const sun = await ctx.get("sun");
       if (sun?.dark !== true) return;
-      await ctx.notify("Timbre de noche");
+      await ctx.notify("Doorbell at night");
     });
     // a foreign contract, switched off with an env flag
     if (ctx.env("COMPAT_TOPICS", "1") === "1")
-      ctx.on("mqtt:luz/cmd", () => ctx.mqtt.publish("luz/state", { on: true }, { retain: true }));
+      ctx.on("mqtt:light/cmd", () =>
+        ctx.mqtt.publish("light/state", { on: true }, { retain: true }),
+      );
     for (const t of TOPICS) ctx.on(`mqtt:${t}`, () => ctx.setState({ hits: ctx.state.hits + 1 }));
   },
 });

@@ -1,9 +1,7 @@
 // Weather at the house, from Open-Meteo (free, no key), for home's location.
 //
-// Node-RED asked Open-Meteo for the outdoor temperature once an hour, only to store it with
-// PaperGo's hourly reading: nobody else could use it. Here it is state, on MQTT: current
-// conditions and today's and tomorrow's forecast, for any service (heating, PaperGo readings,
-// Telegram, the assistant). One request every `minutes` (Open-Meteo's current values change
+// Current conditions and today's and tomorrow's forecast, as state on MQTT, for any service
+// (heating, a chat, an assistant). One request every `minutes` (Open-Meteo's current values change
 // every 15 min), at once when the location changes; a failed request is tried again after
 // `retrySeconds` and the last good values stay, marked `stale` once they are too old.
 // OPEN_METEO_URL (ctx.env) points it elsewhere.
@@ -26,34 +24,34 @@ const DAILY = "temperature_2m_max,temperature_2m_min,precipitation_sum,weather_c
 
 // WMO weather codes, as Open-Meteo gives them
 const WMO: Record<number, string> = {
-  0: "despejado",
-  1: "casi despejado",
-  2: "parcialmente nuboso",
-  3: "cubierto",
-  45: "niebla",
-  48: "niebla con escarcha",
-  51: "llovizna débil",
-  53: "llovizna",
-  55: "llovizna intensa",
-  56: "llovizna helada",
-  57: "llovizna helada intensa",
-  61: "lluvia débil",
-  63: "lluvia",
-  65: "lluvia fuerte",
-  66: "lluvia helada",
-  67: "lluvia helada fuerte",
-  71: "nieve débil",
-  73: "nieve",
-  75: "nieve fuerte",
-  77: "granos de nieve",
-  80: "chubascos débiles",
-  81: "chubascos",
-  82: "chubascos fuertes",
-  85: "chubascos de nieve",
-  86: "chubascos de nieve fuertes",
-  95: "tormenta",
-  96: "tormenta con granizo",
-  99: "tormenta con granizo fuerte",
+  0: "clear",
+  1: "mainly clear",
+  2: "partly cloudy",
+  3: "overcast",
+  45: "fog",
+  48: "rime fog",
+  51: "light drizzle",
+  53: "drizzle",
+  55: "dense drizzle",
+  56: "freezing drizzle",
+  57: "dense freezing drizzle",
+  61: "light rain",
+  63: "rain",
+  65: "heavy rain",
+  66: "freezing rain",
+  67: "heavy freezing rain",
+  71: "light snow",
+  73: "snow",
+  75: "heavy snow",
+  77: "snow grains",
+  80: "light showers",
+  81: "showers",
+  82: "heavy showers",
+  85: "snow showers",
+  86: "heavy snow showers",
+  95: "thunderstorm",
+  96: "thunderstorm with hail",
+  99: "thunderstorm with heavy hail",
 };
 
 // Per running instance (not module globals: tests and reloads get their own).
@@ -149,7 +147,7 @@ export default defineService({
   id: "weather",
   kind: "integration",
   provides: ["weather"],
-  title: "Tiempo",
+  title: "Weather",
   doc: "Weather at the house from Open-Meteo (no key): current conditions and today's and tomorrow's forecast.",
   state: {
     temperature: null,

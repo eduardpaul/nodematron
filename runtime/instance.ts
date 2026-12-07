@@ -51,7 +51,7 @@ const empty = (v: any) =>
   v === "" ||
   (Array.isArray(v) && v.length === 0) ||
   (typeof v === "object" && !Array.isArray(v) && Object.keys(v).length === 0);
-/** A field of an object by dotted path ("zones.entrada.on"). */
+/** A field of an object by dotted path ("zones.hall.on"). */
 export const at = (o: any, path: string) =>
   path.split(".").reduce((x, k) => (x == null ? undefined : x[k]), o);
 

@@ -446,7 +446,7 @@ test("dry run: nothing leaves the root", async () => {
     defineService({
       id: "dev",
       setup(ctx) {
-        ctx.mqtt.publish("zigbee2mqtt/luz/set", { state: "ON" });
+        ctx.mqtt.publish("zigbee2mqtt/lamp/set", { state: "ON" });
         ctx.emit("x" as never, {} as never);
       },
     }),
@@ -457,13 +457,13 @@ test("dry run: nothing leaves the root", async () => {
 
 test("observed wiring is published for the studio", async () => {
   const t = await harness();
-  await t.device("luz", { state: "OFF" });
+  await t.device("lamp", { state: "OFF" });
   await t.start(
     defineService({
       id: "wired",
       setup(ctx) {
         ctx.on("doorbell/event/press", () =>
-          ctx.call("device/luz" as any, "set" as any, { state: "ON" } as any),
+          ctx.call("device/lamp" as any, "set" as any, { state: "ON" } as any),
         );
       },
     }),
@@ -472,7 +472,7 @@ test("observed wiring is published for the studio", async () => {
   await t.advance("2s");
   const w = t.retained("home/wired/$wiring");
   assert.deepEqual(w.in, ["doorbell/event/press"]);
-  assert.deepEqual(w.calls, ["device/luz.set"]);
+  assert.deepEqual(w.calls, ["device/lamp.set"]);
 });
 
 test("a wrong cron expression or a taken route fails the start cleanly", async () => {

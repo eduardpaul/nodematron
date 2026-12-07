@@ -3,13 +3,13 @@
 // time, with no broker, network or device. Tests live next to the service: services/x.test.ts.
 //
 //   import { test, harness, assert } from "../runtime/testing.ts";
-//   import luz from "./luz.ts";
+//   import porch from "./porch.ts";
 //
 //   test("the doorbell lights the entrance at night", async () => {
 //     const t = await harness({ at: "2026-12-02T21:00:00+01:00" });
 //     const bulb = await t.device("porch-light", { state: "OFF" });
 //     await t.fake({ id: "sun", state: { dark: true } });
-//     await t.start(luz);
+//     await t.start(porch);
 //     await t.emit("doorbell", "press");
 //     assert.equal(bulb.last()?.state, "ON");
 //     await t.advance("5m");

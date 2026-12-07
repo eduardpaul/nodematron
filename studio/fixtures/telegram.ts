@@ -46,7 +46,7 @@ async function answer(ctx: Ctx, text: string): Promise<{ text: string; buttons?:
       .filter(([, c]: any) => !Object.values(c.args || {}).some((a: any) => a.required))
       .map(([k]) => ({ text: k, data: `/${id} ${k}` }));
     return {
-      text: `${meta.title}\n${JSON.stringify(st)}\n\n${cmds.join("\n") || "(sin órdenes)"}`,
+      text: `${meta.title}\n${JSON.stringify(st)}\n\n${cmds.join("\n") || "(no commands)"}`,
       buttons,
     };
   }

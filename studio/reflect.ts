@@ -348,6 +348,87 @@ export const CTX: Record<string, CtxMember> = {
       label: `⚙ env ${v0(c.vals[0]) ?? DYNAMIC}`,
     }),
   },
+  latest: {
+    role: "read",
+    kind: "get",
+    icon: "👁",
+    describe: (c) => {
+      const s = v0(c.vals[0]) ?? DYNAMIC;
+      return {
+        target: s,
+        label: `👁 reads ${s}`,
+        dynamic: dyn(c, 0),
+        edge: { from: s, how: "reads" },
+      };
+    },
+  },
+  until: {
+    role: "read",
+    kind: "get",
+    icon: "⌛",
+    describe: (c) => {
+      const s = v0(c.vals[0]) ?? DYNAMIC;
+      return {
+        target: s,
+        label: `⌛ waits for ${s}`,
+        dynamic: dyn(c, 0),
+        edge: { from: s, how: "waits for" },
+      };
+    },
+  },
+  ws: {
+    role: "effect",
+    kind: "ws",
+    icon: "🔌",
+    describe: (c) => {
+      const h = (c.vals[0] && hostOf(c.vals[0].values[0])) || DYNAMIC;
+      return {
+        target: h,
+        label: `🔌 WebSocket ${h}`,
+        dynamic: h === DYNAMIC ? c.text(c.args[0]) : undefined,
+        edge: { to: h === DYNAMIC ? DYNAMIC : `ws:${h}`, how: "ws" },
+        wiring: h === DYNAMIC ? null : `out:ws:${h}`,
+      };
+    },
+  },
+  // where a socket sends is known when it sends ($wiring)
+  udp: {
+    role: "effect",
+    kind: "udp",
+    icon: "📡",
+    describe: () => ({ target: "udp", label: "📡 UDP" }),
+  },
+  blob: {
+    role: "effect",
+    kind: "blob",
+    icon: "📎",
+    describe: () => ({ target: "blob", label: "📎 a file by URL" }),
+  },
+  beat: { role: "info", kind: "beat" },
+  onStop: { role: "info", kind: "onStop" },
+  settings: { role: "info", kind: "settings" },
+  "notices.edit": {
+    role: "effect",
+    kind: "notify",
+    icon: "✉",
+    describe: () => ({ target: "notifier", label: "✉ edits a notice", argsAt: 1 }),
+  },
+  "notices.delete": {
+    role: "effect",
+    kind: "notify",
+    icon: "✉",
+    describe: () => ({ target: "notifier", label: "✉ takes a notice back", argsAt: 1 }),
+  },
+  // a loop and a link run their callbacks in the service's turns
+  loop: { role: "register", kind: "loop" },
+  link: { role: "register", kind: "link" },
+  background: { role: "info", kind: "run" },
+  sleep: { role: "info", kind: "sleep" },
+  url: { role: "info", kind: "url" },
+  local: { role: "info", kind: "local" },
+  signal: { role: "info", kind: "signal" },
+  alive: { role: "info", kind: "alive" },
+  notices: { role: "info", kind: "notices" },
   state$: { role: "source", kind: "state" },
   states$: { role: "source", kind: "states" },
   event$: { role: "source", kind: "event" },
@@ -389,6 +470,16 @@ const SPEC_KEYS = new Set([
   "settings",
   "onSettings",
   "watchdogs",
+  "local",
+  "volatile",
+  "alwaysPublish",
+  "requires",
+  "storeVersion",
+  "migrate",
+  "validateSettings",
+  "changes",
+  "summary",
+  "chat",
 ]);
 const CREATE = new Set(["combineLatest", "merge", "zip", "race", "concat", "forkJoin"]);
 const ARRAY_ITER = new Set([
@@ -1485,7 +1576,7 @@ function analyze(m: ServiceModel, src: string, r: any) {
 
   // ---- registrations: handlers
   const register = (
-    how: "on" | "watch" | "react" | "every",
+    how: "on" | "watch" | "react" | "every" | "loop" | "link",
     n: any,
     conds: Cond[],
     sc: Scope,
@@ -1494,7 +1585,20 @@ function analyze(m: ServiceModel, src: string, r: any) {
     const a = n.arguments;
     let triggers: Trigger[] = [];
     let stream: Stream | undefined;
-    if (how === "react") {
+    // ctx.loop(name, { work, run, … }) and ctx.link(name, { connect, up, down, … }): their
+    // callbacks are the options' functions
+    const options = how === "loop" || how === "link";
+    if (options) {
+      const name = evalStrs(a[0], sc)?.values[0] ?? text(a[0]);
+      triggers = [
+        {
+          kind: how === "loop" ? "every" : "callback",
+          target: name,
+          label: how === "loop" ? `⟳ loop ${name}` : `🔌 link ${name}`,
+          range: [a[0]?.start ?? n.start, a[0]?.end ?? n.end],
+        },
+      ];
+    } else if (how === "react") {
       stream = streamOf(a[0], sc);
       triggers = sourcesOf(stream);
     } else if (how === "on") triggers = onTriggers(a[0], sc);
@@ -1516,7 +1620,19 @@ function analyze(m: ServiceModel, src: string, r: any) {
       stack: new Set(w.stack),
       owner: w.owner,
     };
-    const fnNode = resolveFn(a[1], sc);
+    const fns: any[] = options
+      ? (unwrap(a[1])?.properties || [])
+          .filter((p: any) => p.type !== "SpreadElement")
+          .map((p: any) => (p.method ? (p.value ?? p) : resolveFn(p.value, sc)))
+          .filter(Boolean)
+      : [];
+    for (const f of fns.slice(1)) {
+      hw.stack.add(f);
+      const fsc = fnScope(sc, f);
+      if (f.body?.type === "BlockStatement") stmts(f.body.body, [], fsc, hw);
+      else if (f.body) expr(f.body, [], fsc, hw);
+    }
+    const fnNode = options ? (fns[0] ?? null) : resolveFn(a[1], sc);
     if (fnNode) {
       hw.stack.add(fnNode);
       // a top-level function cannot see setup's ctx; a local one can
@@ -1525,7 +1641,7 @@ function analyze(m: ServiceModel, src: string, r: any) {
         : fnScope(sc, fnNode);
       if (fnNode.body.type === "BlockStatement") stmts(fnNode.body.body, [], fsc, hw);
       else expr(fnNode.body, [], fsc, hw);
-    } else if (a[1])
+    } else if (a[1] && !options)
       warn(
         `the studio cannot follow this handler (${short(text(a[1]), 40)}): write it as a function here, or a local function`,
         a[1],
@@ -1539,7 +1655,7 @@ function analyze(m: ServiceModel, src: string, r: any) {
       );
     const st = w.mode === "setup" && w.stmt ? w.stmt : n;
     w.owner.handlers.push({
-      kind: how,
+      kind: how === "loop" ? "every" : how === "link" ? "react" : how,
       name: triggers.map((t) => t.label).join(" + "),
       label: triggers.map((t) => t.label).join(" + ") || `ctx.${how}`,
       triggers,

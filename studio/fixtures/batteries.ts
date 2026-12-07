@@ -6,9 +6,9 @@ const WARN = 25,
   OK_AGAIN = 35;
 
 export default defineService({
-  id: "baterias",
+  id: "batteries",
   kind: "automation",
-  title: "Baterías",
+  title: "Batteries",
   doc: `Tells the house when a battery is below ${WARN} %, and when it has been changed.`,
   state: { levels: {} as Record<string, number>, low: [] as string[] },
   types: {
@@ -33,12 +33,12 @@ export default defineService({
       const alerted = { ...ctx.store.alerted };
       if (pct < WARN && !alerted[name]) {
         alerted[name] = Date.now();
-        await ctx.notify(`🔋 Pila baja: ${name} (${pct} %)`, {
-          buttons: [{ text: "Ya la he cambiado", data: "/baterias forget" }],
+        await ctx.notify(`🔋 Battery low: ${name} (${pct} %)`, {
+          buttons: [{ text: "I changed it", data: "/batteries forget" }],
         });
       } else if (pct >= OK_AGAIN && alerted[name]) {
         delete alerted[name];
-        await ctx.notify(`✅ ${name}: batería cambiada (${pct} %)`);
+        await ctx.notify(`✅ ${name}: battery changed (${pct} %)`);
       }
       ctx.setStore({ alerted });
       ctx.setState({

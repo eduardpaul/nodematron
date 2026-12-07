@@ -281,7 +281,7 @@ export type NotifyOptions = {
   [k: string]: any;
 };
 
-/** A chat command a service declares (`chat.commands`): "/casa args" in a chat. */
+/** A chat command a service declares (`chat.commands`): "/home args" in a chat. */
 export type ChatInput = {
   command: string;
   /** What follows the command. */

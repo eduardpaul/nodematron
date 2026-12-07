@@ -3,7 +3,7 @@
 //   - the doorbell's camera sees a person: motion that lasts `motionSeconds`, with gaps of
 //     `gapSeconds` at most (somebody standing still, turning), lit until `seconds` after
 //     the motion ends. Motion in the first `guardSeconds` after the light switched does not
-//     count (the picture changes with the light). Ported from luz.js «movimiento».
+//     count (the picture changes with the light).
 // Off with a durable timer: a restart in between still switches it off on time. By hand
 // from any surface: on / off stay until "auto".
 import { type Ctx, defineService } from "../../runtime/host.ts";
@@ -42,9 +42,9 @@ async function lightFor(ctx: Ctx, reason: string) {
 const sec = { type: "number", min: 0.1, max: 3600 } as const;
 
 export default defineService({
-  id: "entrada",
+  id: "entrance",
   kind: "automation",
-  title: "Luz de la entrada",
+  title: "Entrance light",
   doc: "Lights the entrance at night when somebody rings or stands at the door; by hand until 'auto'.",
   state: {
     on: false,
