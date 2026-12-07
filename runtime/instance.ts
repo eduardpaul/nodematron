@@ -4,8 +4,12 @@
 // Rules the runtime keeps so services don't have to:
 // - One turn at a time, in arrival order. A turn that takes longer than host.turnLimitMs is
 //   logged and the queue moves on, so one stuck handler cannot freeze a service forever.
-// - State and store changes are published at the end of each turn, and before anything the turn
-//   sends out (an event, a call, an MQTT message): whoever reacts sees the state that caused it.
+// - State and store are published at the end of each turn, and before anything the turn sends out
+//   (an event, a call, an MQTT message), when they changed: whoever reacts sees the state that
+//   caused it. Changed means changed: an equal patch publishes nothing, and a store changed in
+//   place is saved too.
+// - A setup that throws leaves nothing behind: what its streams queued does not run, and what it
+//   wrote is not published.
 // - Calls carry the chain of services waiting for them (x-chain). A command whose chain already
 //   holds this service runs at once, inside the waiting turn (re-entrant), instead of queueing
 //   behind it: A → B → A cannot deadlock.
@@ -15,15 +19,41 @@
 // - Durable timers survive restarts; a failing one is retried with backoff (5 s doubling to
 //   5 min); timers due beyond setTimeout's 24.8-day limit wait in steps.
 import { type Bus, type Cause, causeStore, type Msg, newId } from "./bus.ts";
+import { contractProblems } from "./contracts.ts";
 import { nextCron, parseCron } from "./cron.ts";
-import type { Ctx, Host, HttpIn, HttpOut, ServiceSpec } from "./host.ts";
-import { logger } from "./log.ts";
+import { CallError, CodedError, errorText } from "./errors.ts";
+import type {
+  ButtonPress,
+  ChatInput,
+  Ctx,
+  Host,
+  HttpIn,
+  HttpOut,
+  LinkOptions,
+  LoopOptions,
+  NotifyOptions,
+  RouteSpec,
+  Sent,
+  ServiceSpec,
+} from "./host.ts";
+import { type Entry, logger } from "./log.ts";
 import { Observable } from "./rx.ts";
-import { inferSpec, validate } from "./schema.ts";
+import { check, inferSpec, normalise, validate, withDefaults } from "./schema.ts";
+import type { UdpSocket, WsConn } from "./transports.ts";
 
 const MAX_DELAY = 2 ** 31 - 1;
 const PENDING = Symbol("pending");
 const T = (root: string, id: string, rest: string) => `${root}/${id}/${rest}`;
+const OUTBOX = "$outbox";
+const empty = (v: any) =>
+  v === null ||
+  v === undefined ||
+  v === "" ||
+  (Array.isArray(v) && v.length === 0) ||
+  (typeof v === "object" && !Array.isArray(v) && Object.keys(v).length === 0);
+/** A field of an object by dotted path ("zones.entrada.on"). */
+export const at = (o: any, path: string) =>
+  path.split(".").reduce((x, k) => (x == null ? undefined : x[k]), o);
 
 export type Status = "starting" | "online" | "offline" | "error";
 
@@ -36,6 +66,7 @@ export class Instance {
   state: any = {};
   store: any = {};
   settings: Readonly<Record<string, any>> = {};
+  local: any = {};
   offs: (() => void)[] = [];
   timers = new Map<string, any>();
   intervals: any[] = [];
@@ -48,6 +79,10 @@ export class Instance {
   flushScheduled = false;
   stopped = false;
   started = false;
+  /** Its setup threw: nothing it queued runs, nothing it wrote is published. */
+  aborted = false;
+  /** Why it is idle (a required setting or secret is missing), or null. */
+  idle: string | null = null;
   version = "";
   status: Status = "starting";
   /** Cancels this instance's HTTP requests when it stops (a hung request ends with it). */
@@ -55,6 +90,12 @@ export class Instance {
   /** ctx.onStop cleanups, run (last registered first) when it stops. */
   private disposers: (() => void | Promise<void>)[] = [];
   private ignored = 0;
+  /** What was last published (or found retained): a write that changes nothing is not sent. */
+  private stateText: string | null = null;
+  private storeText: string | null = null;
+  private summaryText: string | null = null;
+  private sockets = new Set<{ close(): void }>();
+  private kept = new Set<string>();
   lastInput: Cause | undefined; // the last message that entered one of this service's streams
   ctx!: Ctx;
   log: ReturnType<typeof logger>;
@@ -83,7 +124,17 @@ export class Instance {
     this.bus = host.bus;
     this.root = host.root;
     this.version = version;
-    this.log = logger(this.id);
+    this.log = logger(this.id, (e) => this.publishLog(e));
+  }
+
+  /** Its log lines, also on MQTT (home/<id>/$log, not retained), for any client: the studio, ctl. */
+  private publishLog(e: Entry) {
+    if (e.level === "debug" || !this.bus.connected) return;
+    this.bus.publish(
+      T(this.root, this.id, "$log"),
+      { at: new Date(e.at).toISOString(), level: e.level, text: e.text.slice(0, 2000) },
+      { qos: 0, src: this.id },
+    );
   }
 
   // ------------------------------------------------------------------ turns
@@ -91,7 +142,9 @@ export class Instance {
   enqueue(fn: () => any, where = "handler", limitMs?: number): Promise<any> {
     const cause = causeStore.getStore();
     const p = this.queue.then(() =>
-      this.stopped ? undefined : causeStore.run(cause as any, () => this.turn(fn, where, limitMs)),
+      this.stopped || this.aborted
+        ? undefined
+        : causeStore.run(cause as any, () => this.turn(fn, where, limitMs)),
     );
     this.queue = p.then(
       () => {},
@@ -117,6 +170,7 @@ export class Instance {
     try {
       return await Promise.race([work, guard]);
     } catch (e) {
+      if (where === "setup") this.aborted = true;
       this.fail(where, e);
       throw e;
     } finally {
@@ -177,6 +231,7 @@ export class Instance {
   >();
 
   private armWatchdogs() {
+    if (!Object.keys(this.spec.watchdogs || {}).length) return;
     this.store.$watchdogs = { ...(this.store.$watchdogs || {}) };
     for (const [name, w] of Object.entries(this.spec.watchdogs || {})) {
       if (!w.check && !w.staleMs)
@@ -203,7 +258,7 @@ export class Instance {
     if (!d) throw new Error(`${this.id}: no watchdog ${name} (declare it in watchdogs)`);
     const first = d.lastBeat === null;
     d.lastBeat = Date.now();
-    // the first beat since the start or a trip: $health says the link works (vigia tells it)
+    // the first beat since the start or a trip: $health says the link works
     if (first) this.publishHealth();
   }
 
@@ -340,38 +395,82 @@ export class Instance {
     await this.bus.sync();
     offA();
     offB();
+    this.stateText = st && typeof st === "object" ? JSON.stringify(st) : null;
+    this.storeText = sto && typeof sto === "object" ? JSON.stringify(sto) : null;
     this.state = {
       ...structuredClone(this.spec.state || {}),
       ...(st && typeof st === "object" ? st : {}),
     };
+    // what holds only while it runs (a link's `connected`): not what a crash left retained
+    if (this.spec.volatile) Object.assign(this.state, structuredClone(this.spec.volatile));
+    const retainedStore = sto && typeof sto === "object" ? sto : null;
     this.store = {
       ...structuredClone(this.spec.store || {}),
-      ...(sto && typeof sto === "object" ? sto : {}),
+      ...(retainedStore || {}),
     };
+    // an older store: migrated once (a new one starts at the current version)
+    if (this.spec.storeVersion !== undefined) {
+      const from = retainedStore ? (retainedStore.$version ?? 0) : this.spec.storeVersion;
+      if (from < this.spec.storeVersion) {
+        if (!this.spec.migrate)
+          throw new Error(`storeVersion ${this.spec.storeVersion} without migrate()`);
+        const { $timers, $settings, $seeded, $watchdogs, $outbox } = this.store;
+        const migrated = this.spec.migrate(structuredClone(this.store), from) || {};
+        this.store = { ...migrated, $timers, $settings, $seeded, $watchdogs, $outbox };
+        for (const k of Object.keys(this.store))
+          if (this.store[k] === undefined) delete this.store[k];
+        this.log.info(`store migrated from version ${from} to ${this.spec.storeVersion}`);
+      }
+      this.store.$version = this.spec.storeVersion;
+    }
     this.store.$timers = { ...(this.store.$timers || {}) };
-    // settings: what was set in the app ($store.$settings), else a preset, else the default. A
-    // preset is applied once ($seeded remembers it): after that the value is the app's, also when
-    // someone puts the default back (null)
     this.store.$settings = { ...(this.store.$settings || {}) };
+    // a new service's store is published when something is written to it, not as it starts
+    if (this.storeText === null) this.storeText = JSON.stringify(this.store);
+    // settings: what was set in the app ($store.$settings), else a preset, else the house's fact
+    // (fromHome), else the default. A preset is applied once ($seeded remembers it): after that
+    // the value is the app's, also when someone puts the default back (null)
     const seeded = new Set<string>(this.store.$seeded || []);
     for (const [k, v] of Object.entries(this.host.presets[this.id] || {})) {
       if (!this.spec.settings?.[k] || seeded.has(k)) continue;
       seeded.add(k);
       if (!Object.hasOwn(this.store.$settings, k)) this.store.$settings[k] = v;
       this.store.$seeded = [...seeded];
-      this.dirtyStore = true;
     }
     this.settings = this.computeSettings();
-    // publish the state if the broker does not have it as it is now: nothing retained yet (the
-    // defaults must reach the others too), or fields added since
-    if (JSON.stringify(st) !== JSON.stringify(this.state)) this.dirtyState = true;
-    // 2. describe itself and listen for commands
-    this.bus.publish(T(this.root, this.id, "$meta"), this.meta(), { retain: true, src: this.id });
+    this.local = this.spec.local ? this.spec.local() : {};
+    this.idle = this.whyIdle();
+    // 2. describe itself (what it promises to provide is checked first) and listen for commands
+    const meta = this.meta();
+    const problems = contractProblems(meta);
+    if (problems.length) {
+      this.setStatus("error");
+      throw new Error(`${this.id}: ${problems.join("; ")}`);
+    }
+    this.bus.publish(T(this.root, this.id, "$meta"), meta, { retain: true, src: this.id });
     this.flush();
     this.offs.push(this.bus.subscribe(T(this.root, this.id, "cmd/+"), (m) => this.onCommand(m)));
     this.ctx = this.makeCtx();
+    if (this.idle) {
+      // no setup, timers, schedules, routes or watchdogs: commands (but `settings`) say why
+      this.started = true;
+      this.setStatus("online");
+      this.host.onServices?.();
+      this.log.warn(`idle: ${this.idle}`);
+      if (this.state.error !== this.idle || this.store.$idle !== this.idle) {
+        this.state.error = this.idle;
+        this.store.$idle = this.idle;
+      }
+      this.flush();
+      return;
+    }
+    if (this.store.$idle) {
+      // it was idle last time: the reason is gone
+      if (this.state.error === this.store.$idle) this.state.error = null;
+      delete this.store.$idle;
+    }
     try {
-      for (const key of Object.keys(this.spec.routes || {})) this.host.addRoute(key, this);
+      for (const key of this.routeKeys()) this.host.addRoute(key, this);
       this.armSchedules(); // a wrong cron expression fails here, with the reason
       this.armWatchdogs();
       // online = it takes commands (same connection, so the broker has the subscription first);
@@ -383,10 +482,29 @@ export class Instance {
       for (const [name, t] of Object.entries<any>(this.store.$timers))
         this.schedule(name, t.at, t.data);
       await this.enqueue(() => this.spec.setup?.(this.ctx), "setup");
+      if (this.aborted) throw this.health.lastError?.message || "setup failed";
     } catch (e) {
+      this.aborted = true;
       await this.stop({ status: "error" });
       throw e;
     }
+  }
+
+  /** Why it cannot work (a required setting or secret is missing), or null. */
+  private whyIdle(): string | null {
+    const r = this.spec.requires;
+    if (!r) return null;
+    const settings = (r.settings || []).filter((k) => empty(this.settings[k]));
+    const secrets = (r.secrets || []).filter((k) => empty(this.host.io.secret(k)));
+    if (!settings.length && !secrets.length) return null;
+    return [
+      settings.length
+        ? `missing setting${settings.length > 1 ? "s" : ""} ${settings.join(", ")}`
+        : "",
+      secrets.length ? `missing secret${secrets.length > 1 ? "s" : ""} ${secrets.join(", ")}` : "",
+    ]
+      .filter(Boolean)
+      .join("; ");
   }
 
   setStatus(s: Status) {
@@ -394,14 +512,18 @@ export class Instance {
     this.bus.publish(T(this.root, this.id, "$status"), s, { retain: true, src: this.id });
   }
 
-  /** Defaults, then what was set; frozen (only the settings command changes them). */
+  /** Defaults, then the house's facts (fromHome), then what was set; frozen (only the settings
+   * command, or a change of the house's facts, changes them). */
   computeSettings() {
     const out: Record<string, any> = {};
     for (const [k, spec] of Object.entries(this.spec.settings || {})) {
-      const v = Object.hasOwn(this.store.$settings || {}, k)
-        ? this.store.$settings[k]
-        : spec.default;
-      out[k] = v === undefined ? null : structuredClone(v);
+      let v = Object.hasOwn(this.store.$settings || {}, k) ? this.store.$settings[k] : undefined;
+      if (v === undefined && spec.fromHome) {
+        const h = at(this.host.home, spec.fromHome);
+        if (h !== undefined && h !== null) v = h;
+      }
+      if (v === undefined) v = spec.default;
+      out[k] = v === undefined ? null : normalise(spec, structuredClone(v));
     }
     return Object.freeze(out);
   }
@@ -410,35 +532,85 @@ export class Instance {
   settingsArgs() {
     return Object.fromEntries(
       Object.entries(this.spec.settings || {}).map(
-        ([k, { default: _d, required: _r, ...spec }]) => [k, { ...spec, nullable: true }],
+        ([k, { default: _d, required: _r, live: _l, fromHome: _h, ...spec }]) => [
+          k,
+          { ...spec, nullable: true },
+        ],
       ),
     );
   }
 
   /** The `settings` command the runtime adds: sets some, answers all. */
   async setSettings(args: Record<string, any>) {
-    const before = this.settings,
-      set = { ...(this.store.$settings || {}) };
+    const set = { ...(this.store.$settings || {}) };
     for (const [k, v] of Object.entries(args)) {
       if (v === null) delete set[k];
-      else set[k] = v;
+      else set[k] = normalise(this.spec.settings?.[k], v);
     }
+    const before = this.settings,
+      beforeStore = this.store.$settings;
     this.store.$settings = set;
-    this.dirtyStore = true;
-    this.settings = this.computeSettings();
-    const changed = Object.keys(this.settings).filter(
-      (k) => JSON.stringify(this.settings[k]) !== JSON.stringify(before[k]),
-    );
-    if (changed.length) {
-      this.log.info(`settings changed: ${changed.join(", ")}`);
-      if (this.spec.onSettings) await this.spec.onSettings(this.ctx, changed);
-      else setTimeout(() => this.host.restart(this.id), 0); // after this turn and its answer
+    const next = this.computeSettings();
+    const bad = this.spec.validateSettings?.(next);
+    if (typeof bad === "string" && bad) {
+      this.store.$settings = beforeStore;
+      throw new CodedError("invalid", bad);
     }
+    this.dirtyStore = true;
+    await this.settingsChanged(before, next);
     return { ...this.settings };
+  }
+
+  /** The house's facts changed: settings that follow them may have. */
+  async homeChanged() {
+    if (this.stopped || !this.started) return;
+    if (!Object.values(this.spec.settings || {}).some((s) => s.fromHome)) return;
+    await this.settingsChanged(this.settings, this.computeSettings());
+  }
+
+  private async settingsChanged(before: Record<string, any>, next: Readonly<Record<string, any>>) {
+    this.settings = next;
+    const changed = Object.keys(next).filter(
+      (k) => JSON.stringify(next[k]) !== JSON.stringify(before[k]),
+    );
+    if (!changed.length) return;
+    this.log.info(`settings changed: ${changed.join(", ")}`);
+    const live = changed.every((k) => this.spec.settings?.[k]?.live);
+    const wasIdle = this.idle;
+    if (wasIdle || this.whyIdle()) {
+      // what it needs came (or went): start it again
+      setTimeout(() => this.host.restart(this.id), 0);
+      return;
+    }
+    if (this.spec.onSettings) await this.spec.onSettings(this.ctx, changed);
+    else if (!live) setTimeout(() => this.host.restart(this.id), 0); // after this turn and its answer
   }
 
   meta() {
     const s = this.spec;
+    const changesEvent = s.changes?.length
+      ? {
+          changed: {
+            doc: `One of ${s.changes.join(", ")} changed`,
+            payload: {
+              field: { type: "string" },
+              value: { type: "any" },
+              before: { type: "any" },
+            },
+          },
+        }
+      : {};
+    const stateSchema: Record<string, any> = {
+      ...Object.fromEntries(Object.entries(s.state || {}).map(([k, v]) => [k, inferSpec(v)])),
+      ...(s.types || {}),
+    };
+    if (s.requires && !stateSchema.error)
+      stateSchema.error = {
+        type: "string",
+        nullable: true,
+        required: false,
+        doc: "why it does not work",
+      };
     return {
       id: s.id,
       kind: s.kind || "service",
@@ -454,10 +626,20 @@ export class Instance {
             ...(c.returns ? { returns: c.returns } : {}),
             ...(c.timeoutMs ? { timeoutMs: c.timeoutMs } : {}),
             ...(c.access ? { access: c.access } : {}),
+            ...(c.kind ? { kind: c.kind } : {}),
+            ...(c.confirm ? { confirm: c.confirm } : {}),
+            ...(c.hint ? { hint: c.hint } : {}),
+            ...(c.route ? { route: c.route } : {}),
           },
         ]),
       ),
       ...(this.hasSettingsCommand() ? { settings: s.settings } : {}),
+      ...(s.requires
+        ? {
+            requires: s.requires,
+            ...(s.requires.secrets?.length ? { secrets: s.requires.secrets } : {}),
+          }
+        : {}),
       events: {
         ...Object.fromEntries(
           Object.entries(s.events || {}).map(([k, e]) => [
@@ -465,6 +647,7 @@ export class Instance {
             typeof e === "string" ? { doc: e } : e,
           ]),
         ),
+        ...changesEvent,
         ...(s.watchdogs
           ? {
               watchdog: {
@@ -497,11 +680,24 @@ export class Instance {
           }
         : {}),
       // the state's schema: inferred from the defaults, corrected by `types`
-      state: {
-        ...Object.fromEntries(Object.entries(s.state || {}).map(([k, v]) => [k, inferSpec(v)])),
-        ...(s.types || {}),
-      },
+      state: stateSchema,
       ...(s.openState ? { openState: true } : {}),
+      ...(s.volatile ? { volatile: Object.keys(s.volatile) } : {}),
+      ...(s.changes?.length ? { changes: s.changes } : {}),
+      ...(s.summary ? { summary: true } : {}),
+      ...(s.chat
+        ? {
+            chat: {
+              commands: Object.fromEntries(
+                Object.entries(s.chat.commands || {}).map(([k, c]) => [
+                  k,
+                  { doc: c.doc, ...(c.access ? { access: c.access } : {}) },
+                ]),
+              ),
+              buttons: !!s.chat.buttons,
+            },
+          }
+        : {}),
       ...(s.schedules
         ? {
             schedules: Object.fromEntries(
@@ -539,7 +735,7 @@ export class Instance {
     // From here its ctx writes nothing: an answer that arrives late (a hung request, a dead link)
     // in this instance cannot overwrite the state, store or timers of the one that follows.
     this.stopped = true;
-    for (const key of Object.keys(this.spec.routes || {})) this.host.removeRoute(key, this);
+    for (const key of this.routeKeys()) this.host.removeRoute(key, this);
     for (const off of this.offs.slice()) off();
     this.offs = [];
     for (const t of this.timers.values()) clearTimeout(t);
@@ -552,7 +748,15 @@ export class Instance {
       this.host.instances.delete(c.id);
     }
     await this.dispose();
-    this.flush();
+    for (const s of [...this.sockets]) {
+      try {
+        s.close();
+      } catch {}
+    }
+    this.sockets.clear();
+    if (this.spec.volatile && !this.aborted)
+      Object.assign(this.state, structuredClone(this.spec.volatile));
+    this.flush(true);
     if (opts.status) this.setStatus(opts.status);
     else this.status = "offline";
   }
@@ -566,7 +770,8 @@ export class Instance {
         .reverse()
         .map((fn, i) => [`onStop #${i + 1}`, fn] as [string, () => any]),
     ];
-    if (this.spec.stop) jobs.push(["stop()", () => this.spec.stop!(this.ctx)]);
+    if (this.spec.stop && this.started && !this.idle)
+      jobs.push(["stop()", () => this.spec.stop!(this.ctx)]);
     if (!jobs.length) return;
     // one after the other, the last registered first (what depends on something closes before it)
     const pending = new Set(jobs.map(([name]) => name));
@@ -605,6 +810,11 @@ export class Instance {
     for (const i of this.intervals) clearInterval(i);
     clearTimeout(this.wiringDue);
     clearTimeout(this.healthDue);
+    for (const s of [...this.sockets]) {
+      try {
+        s.close();
+      } catch {}
+    }
     for (const c of this.children) c.kill();
   }
 
@@ -616,18 +826,57 @@ export class Instance {
       !this.spec.commands?.settings
     );
   }
-  /** Its commands, with the runtime's `settings` when it declares settings. */
+  /** Its commands, with the runtime's `settings` when it declares settings, and `$chat` and
+   * `$button` when it declares chat commands or buttons. */
   commands(): Record<string, any> {
-    if (!this.hasSettingsCommand()) return this.spec.commands || {};
-    return {
-      ...(this.spec.commands || {}),
-      settings: {
-        doc: "Settings: give the ones to change (null: back to the default); answers them all. A change restarts the service.",
+    const out: Record<string, any> = { ...(this.spec.commands || {}) };
+    if (this.hasSettingsCommand())
+      out.settings = {
+        doc: "Settings: give the ones to change (null: back to the default); answers them all. A change restarts the service, unless the setting is live.",
         args: this.settingsArgs(),
         access: "owner",
+        kind: "config",
         run: (_ctx: any, a: any) => this.setSettings(a),
-      },
-    };
+      };
+    const chat = this.spec.chat;
+    if (chat?.commands && Object.keys(chat.commands).length)
+      out.$chat = {
+        doc: "A chat command of this service, from a chat service: answers the reply, if any",
+        kind: "internal",
+        args: {
+          command: { type: "string", required: true },
+          args: { type: "string" },
+          text: { type: "string" },
+          chat: { type: "any" },
+          from: { type: "any" },
+          message_id: { type: "any" },
+          via: { type: "string" },
+        },
+        run: async (ctx: any, a: ChatInput) => {
+          const c = chat.commands![a.command];
+          if (!c) throw new CodedError("unknown", `no chat command /${a.command}`);
+          const r = await c.run(ctx, { ...a, args: a.args ?? "" });
+          return r === undefined ? null : r;
+        },
+      };
+    if (chat?.buttons)
+      out.$button = {
+        doc: "A button of one of its messages was pressed (data after `<id>:`): answers the text to show",
+        kind: "internal",
+        args: {
+          data: { type: "string", required: true },
+          chat: { type: "any" },
+          from: { type: "any" },
+          message_id: { type: "any" },
+          callback_id: { type: "any" },
+          via: { type: "string" },
+        },
+        run: async (ctx: any, a: ButtonPress) => {
+          const r = await chat.buttons!(ctx, a);
+          return r === undefined ? null : r;
+        },
+      };
+    return out;
   }
 
   onCommand(m: Msg) {
@@ -665,35 +914,95 @@ export class Instance {
     );
   }
 
-  async command(m: Msg, name: string, corr?: string) {
+  /** Runs one command with its arguments: { ok, value } or { ok: false, error, code }. */
+  async runCommand(
+    name: string,
+    payload: any,
+    meta: { by?: string; via?: string; from?: string },
+  ): Promise<
+    { ok: true; value: any } | { ok: false; error: string; code: string; status?: number }
+  > {
     const c = this.commands()[name];
-    const reply = (body: any) => {
-      if (corr) this.seen.set(corr, body);
-      this.bus.reply(m, body, this.id);
-    };
-    if (!c) return reply({ ok: false, error: `${this.id} has no command ${name}` });
-    const err = validate(c.args, m.payload);
-    if (err) return reply({ ok: false, error: err });
+    if (!c) return { ok: false, error: `${this.id} has no command ${name}`, code: "unknown" };
+    if (this.idle && name !== "settings")
+      return { ok: false, error: `${this.id} is idle: ${this.idle}`, code: "idle" };
+    const err = validate(c.args, payload);
+    if (err) return { ok: false, error: err, code: "invalid" };
     try {
-      const value = await c.run(this.ctx, m.payload || {}, {
-        by: m.props["x-by"],
-        via: m.props["x-via"],
-        from: m.props["x-src"],
-      });
+      const value = await c.run(this.ctx, withDefaults(c.args, payload), meta);
       this.flush();
-      reply({ ok: true, value: value === undefined ? null : value });
+      return { ok: true, value: value === undefined ? null : value };
     } catch (e: any) {
       this.flush();
       this.log.warn(`command ${name} failed: ${e?.message || e}`);
-      reply({ ok: false, error: e?.message || String(e) });
+      return {
+        ok: false,
+        error: e?.message || String(e),
+        code: typeof e?.code === "string" ? e.code : "failed",
+        ...(typeof e?.status === "number" ? { status: e.status } : {}),
+      };
     }
   }
 
+  async command(m: Msg, name: string, corr?: string) {
+    const body = await this.runCommand(name, m.payload || {}, {
+      by: m.props["x-by"],
+      via: m.props["x-via"],
+      from: m.props["x-src"],
+    });
+    if (corr) this.seen.set(corr, body);
+    this.bus.reply(m, body, this.id);
+  }
+
+  // ------------------------------------------------------------------ HTTP
+  /** Route keys it serves: its routes, and its commands offered as routes. */
+  routeKeys(): string[] {
+    const cmds = Object.values<any>(this.commands())
+      .map((c) => c.route)
+      .filter(Boolean);
+    return [...Object.keys(this.spec.routes || {}), ...cmds];
+  }
+  /** The largest body a route reads (bytes). */
+  maxBytes(key: string): number {
+    const r = this.spec.routes?.[key];
+    if (r && typeof r === "object") return r.maxBytes ?? 1024 * 1024;
+    return 10 * 1024 * 1024;
+  }
+
   async http(key: string, req: HttpIn): Promise<HttpOut> {
-    const fn = this.spec.routes![key];
-    return causeStore.run({ id: `http-${newId()}`, src: `http:${req.method} ${req.path}` }, () =>
-      this.enqueue(() => fn(this.ctx, req), `route ${key}`),
+    const cause = { id: `http-${newId()}`, src: `http:${req.method} ${req.path}` };
+    const r = this.spec.routes?.[key];
+    if (r) {
+      const spec: RouteSpec | null = typeof r === "function" ? null : r;
+      if (spec) {
+        const e =
+          (spec.query ? validate(spec.query, req.query) : null) ??
+          (spec.body
+            ? req.body && typeof req.body === "object"
+              ? validate(spec.body, req.body)
+              : "the body must be a JSON object"
+            : null);
+        if (e) return { status: 400, body: { error: e } };
+      }
+      const fn = spec ? spec.run : (r as any);
+      return causeStore.run(cause, () => this.enqueue(() => fn(this.ctx, req), `route ${key}`));
+    }
+    // a command offered as a route
+    const name = Object.entries<any>(this.commands()).find(([, c]) => c.route === key)?.[0];
+    if (!name) return { status: 404, body: { error: `no route ${key}` } };
+    const args =
+      req.body && typeof req.body === "object" && !Array.isArray(req.body) ? req.body : req.query;
+    const out = await causeStore.run(cause, () =>
+      this.enqueue(
+        () => this.runCommand(name, args, { via: "http", from: `http:${req.path}` }),
+        `route ${key}`,
+      ),
     );
+    if (out?.ok) return { status: 200, body: out.value };
+    const status =
+      out?.status ??
+      (out?.code === "invalid" || out?.code === "unknown" ? 400 : out?.code === "idle" ? 503 : 500);
+    return { status, body: { error: out?.error ?? "failed", code: out?.code } };
   }
 
   // ------------------------------------------------------------------ timers and schedules
@@ -749,6 +1058,13 @@ export class Instance {
       const s = this.spec.schedules?.[name.slice(1)];
       return s && ((ctx: any) => s.run(ctx));
     }
+    if (name === OUTBOX) return () => this.drainOutbox();
+    const slash = name.indexOf("/");
+    if (slash > 0) {
+      const fn = this.spec.timers?.[name.slice(0, slash)];
+      const key = name.slice(slash + 1);
+      return fn && ((ctx: any, data: any) => fn(ctx, data, key));
+    }
     return this.spec.timers?.[name];
   }
 
@@ -789,26 +1105,184 @@ export class Instance {
       this.schedule(name, t.at, t.data);
   }
 
+  /** Arms (or moves) a durable timer from inside the runtime. */
+  private setTimer(name: string, at: number, data: any = null) {
+    const cause = causeStore.getStore()?.id;
+    this.store.$timers[name] = { at, data, ...(cause ? { cause } : {}) };
+    this.dirtyStore = true;
+    this.scheduleFlush();
+    this.schedule(name, at, data);
+  }
+  private cancelTimer(name: string) {
+    clearTimeout(this.timers.get(name));
+    if (this.store.$timers[name]) {
+      delete this.store.$timers[name];
+      this.dirtyStore = true;
+      this.scheduleFlush();
+    }
+  }
+
+  // ------------------------------------------------------------------ notices
+  /** Sends to the notifiers (ctx.notify). */
+  private async notify(text: string, opts: NotifyOptions = {}): Promise<Sent> {
+    const { to, via, durable, ...extra } = opts;
+    const targets: string[] = via ?? this.ctx.services("notifier").map((m: any) => m.id as string);
+    const args = { text, ...extra, ...(to !== undefined ? { chat: to } : {}) };
+    const results = await Promise.all(
+      targets.map(async (id) => {
+        try {
+          return { id, ok: true as const, value: await this.ctx.call(id as any, "send", args) };
+        } catch (e) {
+          return { id, ok: false as const, error: errorText(e) };
+        }
+      }),
+    );
+    const sent: Sent["sent"] = [],
+      failed: Sent["failed"] = [];
+    for (const r of results) {
+      if (r.ok)
+        sent.push({
+          service: r.id,
+          chat: r.value?.chat ?? (to === undefined ? null : to),
+          message_id: r.value?.message_id ?? null,
+        });
+      else failed.push({ service: r.id, error: r.error });
+    }
+    if (!targets.length) failed.push({ service: "notifier", error: "no notifier service" });
+    if (failed.length && durable) {
+      this.queueNotice(text, {
+        ...opts,
+        via: failed.map((f) => f.service).filter((s) => s !== "notifier").length
+          ? failed.map((f) => f.service).filter((s) => s !== "notifier")
+          : via,
+      });
+      if (!sent.length) return { sent, failed, queued: true };
+    } else if (failed.length && !sent.length)
+      throw new Error(`notify: ${failed.map((f) => `${f.service}: ${f.error}`).join("; ")}`);
+    else if (failed.length)
+      this.log.warn(`notify: ${failed.map((f) => `${f.service}: ${f.error}`).join("; ")}`);
+    const first = results.find((r) => r.ok) as any;
+    const v = first?.value && typeof first.value === "object" ? first.value : {};
+    return { ...v, sent, failed };
+  }
+
+  /** A notice that failed, kept to be tried again ($store.$outbox), across restarts. */
+  private queueNotice(text: string, opts: NotifyOptions) {
+    const box = { ...(this.store.$outbox || {}) };
+    const key = opts.durable?.key || `n-${newId()}`;
+    const now = Date.now();
+    box[key] = {
+      text,
+      opts: { ...opts, durable: undefined },
+      tries: 1,
+      next: now + 5000,
+      deadline: now + (opts.durable?.deadlineMs ?? 24 * 3600 * 1000),
+    };
+    this.store.$outbox = box;
+    this.dirtyStore = true;
+    this.armOutbox();
+  }
+  private armOutbox() {
+    const box = this.store.$outbox || {};
+    const next = Math.min(...Object.values<any>(box).map((n) => n.next));
+    if (Number.isFinite(next)) {
+      if (this.store.$timers[OUTBOX]?.at !== next) this.setTimer(OUTBOX, next);
+    } else this.cancelTimer(OUTBOX);
+  }
+  private async drainOutbox() {
+    const box = { ...(this.store.$outbox || {}) };
+    const now = Date.now();
+    for (const [key, n] of Object.entries<any>(box)) {
+      if (n.next > now) continue;
+      if (now > n.deadline) {
+        this.log.warn(`notify: gave up after ${n.tries} tries: ${String(n.text).slice(0, 80)}`);
+        delete box[key];
+        continue;
+      }
+      try {
+        const r = await this.notify(n.text, n.opts);
+        if (r.failed.length && r.sent.length)
+          box[key] = { ...n, opts: { ...n.opts, via: r.failed.map((f) => f.service) } };
+        else {
+          delete box[key];
+          continue;
+        }
+      } catch {}
+      const tries = n.tries + 1;
+      box[key] = { ...box[key], tries, next: now + Math.min(5000 * 2 ** (tries - 1), 300000) };
+    }
+    this.store.$outbox = box;
+    if (!Object.keys(box).length) delete this.store.$outbox;
+    this.dirtyStore = true;
+    this.armOutbox();
+  }
+
   // ------------------------------------------------------------------ publishing
-  flush() {
-    if (this.dirtyState) {
-      this.dirtyState = false;
-      causeStore.run(this.stateCause || causeStore.getStore(), () =>
-        this.bus.publish(T(this.root, this.id, "state"), this.state, {
-          retain: true,
-          src: this.id,
-        }),
-      );
+  /** Publishes state and store if they changed since they were last published (also when they
+   * were changed in place). `final`: the last flush of a stopped instance. */
+  flush(final = false) {
+    if (this.aborted || (this.stopped && !final)) {
+      this.dirtyState = this.dirtyStore = false;
+      return;
     }
-    if (this.dirtyStore) {
-      this.dirtyStore = false;
+    const st = JSON.stringify(this.state);
+    if (st !== this.stateText || (this.dirtyState && this.spec.alwaysPublish)) {
+      const before = this.stateText;
+      this.stateText = st;
+      causeStore.run(this.stateCause || causeStore.getStore(), () => {
+        this.bus.publish(T(this.root, this.id, "state"), st, { retain: true, src: this.id });
+        if (before !== st) this.announceChanges(before);
+      });
+      this.publishSummary();
+    }
+    this.dirtyState = false;
+    this.stateCause = undefined;
+    const sto = JSON.stringify(this.store);
+    if (sto !== this.storeText) {
+      this.storeText = sto;
       causeStore.run(this.storeCause || causeStore.getStore(), () =>
-        this.bus.publish(T(this.root, this.id, "$store"), this.store, {
-          retain: true,
-          src: this.id,
-        }),
+        this.bus.publish(T(this.root, this.id, "$store"), sto, { retain: true, src: this.id }),
       );
     }
+    this.dirtyStore = false;
+    this.storeCause = undefined;
+  }
+
+  /** `changes`: a changed field is a `changed` event (not for a field that had no value yet). */
+  private announceChanges(beforeText: string | null) {
+    const fields = this.spec.changes;
+    if (!fields?.length || !beforeText) return;
+    let before: any;
+    try {
+      before = JSON.parse(beforeText);
+    } catch {
+      return;
+    }
+    for (const f of fields) {
+      const was = at(before, f),
+        now = at(this.state, f);
+      if (was === undefined || was === null) continue;
+      if (JSON.stringify(was) === JSON.stringify(now)) continue;
+      this.bus.publish(
+        T(this.root, this.id, "event/changed"),
+        { field: f, value: now ?? null, before: was },
+        { src: this.id },
+      );
+    }
+  }
+
+  private publishSummary() {
+    if (!this.spec.summary) return;
+    let text: string;
+    try {
+      text = String(this.spec.summary(this.state) ?? "");
+    } catch (e) {
+      this.log.warn(`summary: ${errorText(e)}`);
+      return;
+    }
+    if (text === this.summaryText) return;
+    this.summaryText = text;
+    this.bus.publish(T(this.root, this.id, "$summary"), text, { retain: true, src: this.id });
   }
 
   scheduleFlush() {
@@ -832,6 +1306,247 @@ export class Instance {
       this.wiringSent = text;
       this.bus.publish(T(this.root, this.id, "$wiring"), w, { retain: true, src: this.id });
     }, 1000);
+  }
+
+  // ------------------------------------------------------------------ loops and links
+  private loop(name: string, o: LoopOptions): import("./host.ts").LoopHandle {
+    let timer: any,
+      failures = 0,
+      error: string | null = null,
+      running = false,
+      ended = false,
+      asked = false,
+      last: any;
+    const every = () =>
+      Math.max(0, typeof o.every === "function" ? o.every(last) : (o.every as number));
+    const backoff = () => {
+      if (o.backoff === false) return every();
+      const base = o.backoff?.min ?? Math.max(1000, typeof o.every === "number" ? o.every : 1000);
+      return Math.min(o.backoff?.max ?? 300000, base * 2 ** Math.max(0, failures - 1));
+    };
+    const plan = (ms: number) => {
+      clearTimeout(timer);
+      if (!ended && !this.stopped) timer = setTimeout(round, ms);
+    };
+    const round = async () => {
+      if (ended || this.stopped || this.aborted) return;
+      running = true;
+      try {
+        let v: any;
+        if (o.work) v = await o.work(this.abort.signal);
+        if (ended || this.stopped) return;
+        if (o.run) {
+          const out = await this.enqueue(async () => {
+            try {
+              await o.run!(v);
+              return null;
+            } catch (e) {
+              return { failed: e };
+            }
+          }, `loop ${name}`);
+          if (out?.failed) throw out.failed;
+        }
+        last = v;
+        if (error) this.log.info(`loop ${name}: works again`);
+        failures = 0;
+        error = null;
+        if (o.beat) this.beat(o.beat);
+      } catch (e) {
+        if (ended || this.stopped) return;
+        failures++;
+        const text = errorText(e);
+        if (text !== error) this.log.warn(`loop ${name}: ${text}`);
+        else this.log.debug(`loop ${name}: ${text} (${failures} in a row)`);
+        error = text;
+      } finally {
+        running = false;
+        if (!ended && !this.stopped) {
+          plan(asked ? 0 : failures ? backoff() : every());
+          asked = false;
+        }
+      }
+    };
+    this.offs.push(() => {
+      ended = true;
+      clearTimeout(timer);
+    });
+    plan(o.now === false ? every() : 0);
+    return {
+      now() {
+        if (running) asked = true;
+        else plan(0);
+      },
+      stop() {
+        ended = true;
+        clearTimeout(timer);
+      },
+      get failures() {
+        return failures;
+      },
+      get error() {
+        return error;
+      },
+    };
+  }
+
+  private link<C>(name: string, o: LinkOptions<C>): import("./host.ts").Link<C> {
+    const self = this;
+    const fields =
+      o.state === false
+        ? null
+        : {
+            connected: (typeof o.state === "object" && o.state.connected) || "connected",
+            error: (typeof o.state === "object" && o.state.error) || "error",
+          };
+    let conn: C | null = null,
+      error: string | null = null,
+      failures = 0,
+      timer: any,
+      checkTimer: any,
+      ended = false,
+      epoch = 0;
+    const show = (connected: boolean, err: string | null) => {
+      if (!fields || self.stopped) return;
+      const patch: any = {};
+      if (self.state[fields.connected] !== connected) patch[fields.connected] = connected;
+      if ((self.state[fields.error] ?? null) !== err) patch[fields.error] = err;
+      if (Object.keys(patch).length) self.ctx.setState(patch);
+    };
+    const say = (text: string) => {
+      if (text !== error) self.log.warn(`${name}: ${text}`);
+      error = text;
+    };
+    const close = async (c: C) => {
+      try {
+        await o.close?.(c);
+      } catch (e) {
+        self.log.debug(`${name}: close: ${errorText(e)}`);
+      }
+    };
+    const plan = (ms: number) => {
+      clearTimeout(timer);
+      if (!ended && !self.stopped) timer = setTimeout(connect, ms);
+    };
+    const backoff = () =>
+      Math.min(o.backoff?.max ?? 300000, (o.backoff?.min ?? 5000) * 2 ** Math.max(0, failures - 1));
+    const dropped = (reason: string) => {
+      if (!conn || ended) return;
+      const c = conn;
+      conn = null;
+      epoch++;
+      clearTimeout(checkTimer);
+      void close(c);
+      say(reason);
+      show(false, reason);
+      if (o.down) self.enqueue(() => o.down!(reason), `link ${name} down`).catch(() => {});
+      failures = 1;
+      plan(backoff());
+    };
+    const scheduleCheck = (c: C, e: number) => {
+      if (!o.check) return;
+      clearTimeout(checkTimer);
+      checkTimer = setTimeout(async () => {
+        if (e !== epoch || ended) return;
+        let t: any;
+        try {
+          const limit = o.timeoutMs ?? 15000;
+          const r = await Promise.race([
+            Promise.resolve().then(() => o.check!(c)),
+            new Promise((_, rej) => {
+              t = setTimeout(() => rej(new Error(`no answer in ${limit / 1000} s`)), limit);
+            }),
+          ]);
+          clearTimeout(t);
+          if (r === false) throw new Error("check failed");
+          if (e === epoch) scheduleCheck(c, e);
+        } catch (err) {
+          clearTimeout(t);
+          if (e === epoch) dropped(`check: ${errorText(err)}`);
+        }
+      }, o.checkEveryMs ?? 60000);
+    };
+    async function connect() {
+      if (ended || self.stopped || conn) return;
+      if (self.ctx.dryRun && !o.dryRun) {
+        say("dry run: not connected");
+        show(false, "dry run: not connected");
+        return;
+      }
+      const ac = new AbortController();
+      const signal = AbortSignal.any([ac.signal, self.abort.signal]);
+      const limit = o.timeoutMs ?? 15000;
+      let t: any;
+      try {
+        const c = (await Promise.race([
+          o.connect(signal),
+          new Promise((_, rej) => {
+            t = setTimeout(() => {
+              ac.abort(new Error("timeout"));
+              rej(new Error(`no connection in ${limit / 1000} s`));
+            }, limit);
+          }),
+        ])) as C;
+        clearTimeout(t);
+        if (ended || self.stopped) {
+          await close(c);
+          return;
+        }
+        conn = c;
+        const e = ++epoch;
+        if (error) self.log.info(`${name}: connected again`);
+        failures = 0;
+        error = null;
+        show(true, null);
+        o.watch?.(c, (reason) => {
+          if (e === epoch) dropped(reason || "closed");
+        });
+        scheduleCheck(c, e);
+        if (o.up) self.enqueue(() => o.up!(c), `link ${name} up`).catch(() => {});
+      } catch (err) {
+        clearTimeout(t);
+        if (ended || self.stopped) return;
+        failures++;
+        const text = errorText(err);
+        say(text);
+        show(false, text);
+        plan(backoff());
+      }
+    }
+    // retained from a crash: not connected until it is
+    show(false, self.state[fields?.error ?? "error"] ?? null);
+    this.disposers.push(async () => {
+      ended = true;
+      clearTimeout(timer);
+      clearTimeout(checkTimer);
+      const c = conn;
+      conn = null;
+      epoch++;
+      if (fields) Object.assign(self.state, { [fields.connected]: false });
+      if (c) await close(c);
+    });
+    plan(0);
+    return {
+      get current() {
+        return conn;
+      },
+      get up() {
+        return conn !== null;
+      },
+      get error() {
+        return error;
+      },
+      require() {
+        if (!conn)
+          throw new CodedError(
+            "not_connected",
+            `${name}: not connected${error ? ` (${error})` : ""}`,
+          );
+        return conn;
+      },
+      drop(reason = "dropped") {
+        dropped(reason);
+      },
+    };
   }
 
   // ------------------------------------------------------------------ what a service sees
@@ -886,6 +1601,16 @@ export class Instance {
         return host.io.http.request(url, { ...req, signal });
       },
     };
+    /** A socket the runtime closes when the service stops. */
+    const own = <S extends { close(): void }>(s: S): S => {
+      self.sockets.add(s);
+      const close = s.close.bind(s);
+      (s as any).close = (...a: any[]) => {
+        self.sockets.delete(s);
+        return (close as any)(...a);
+      };
+      return s;
+    };
     const ctx: Ctx = {
       id: self.id,
       root,
@@ -894,6 +1619,15 @@ export class Instance {
       },
       get store() {
         return self.store;
+      },
+      get local() {
+        return self.local;
+      },
+      get signal() {
+        return self.abort.signal;
+      },
+      get alive() {
+        return !self.stopped;
       },
       setState(patch: any) {
         if (ignored("setState")) return;
@@ -955,12 +1689,26 @@ export class Instance {
       on(pattern: string, fn: (m: Msg) => any) {
         ctx.react(ctx.mqtt$(resolveFilter(pattern)), fn);
       },
-      watch: ((pattern: string, fn: (state: any, id: string) => any) =>
-        ctx.react(ctx.states$(pattern as any), ({ id, state }: any) =>
-          fn(state, id),
-        )) as Ctx["watch"],
+      watch: ((pattern: string, fn: (state: any, id: string) => any, opts: any = {}) => {
+        if (!opts.changesOnly)
+          return ctx.react(ctx.states$(pattern as any), ({ id, state }: any) => fn(state, id));
+        // only changes: what arrives before the broker has replayed the current values is them
+        let replayed = false;
+        void bus.sync().then(() => {
+          replayed = true;
+        });
+        const changes$ = stream<{ id: string; state: any }>(
+          `${root}/${pattern}/state`,
+          (m, next) => {
+            if (replayed && m.payload !== null)
+              next({ id: m.topic.slice(root.length + 1, -"/state".length), state: m.payload });
+          },
+        );
+        ctx.react(changes$, ({ id, state }) => fn(state, id));
+      }) as Ctx["watch"],
       async get(service: string): Promise<any> {
         const topic = `${root}/${service}/state`;
+        self.observe("in", local(topic));
         // the cache only holds values a live subscription keeps fresh
         if (bus.retained.has(topic)) return bus.retained.get(topic)!.payload ?? null;
         const off = bus.subscribe(topic, () => {});
@@ -969,29 +1717,94 @@ export class Instance {
         off();
         return v;
       },
-      async call(service: string, command: string, args: any = {}) {
-        if (self.stopped) throw stoppedError(`${service}.${command}`);
+      latest: ((what: string) => {
+        const topic = what.startsWith("mqtt:") ? what.slice(5) : `${root}/${what}/state`;
+        if (!self.kept.has(topic) && !self.stopped) {
+          self.kept.add(topic);
+          self.observe("in", local(topic));
+          self.offs.push(bus.subscribe(topic, () => {}));
+        }
+        return bus.retained.get(topic)?.payload ?? null;
+      }) as Ctx["latest"],
+      until: ((service: string, predicate: (s: any) => boolean, ms: number) =>
+        new Promise((resolve, reject) => {
+          const topic = `${root}/${service}/state`;
+          self.observe("in", local(topic));
+          let done = false,
+            off: () => void = () => {};
+          const finish = (fn: () => void) => {
+            if (done) return;
+            done = true;
+            clearTimeout(t);
+            off();
+            const i = self.offs.indexOf(end);
+            if (i >= 0) self.offs.splice(i, 1);
+            fn();
+          };
+          const end = () => finish(() => reject(stoppedError(`waiting for ${service}`)));
+          const t = setTimeout(
+            () =>
+              finish(() =>
+                reject(
+                  new CallError(service, "state", "timeout", `not as expected in ${ms / 1000} s`),
+                ),
+              ),
+            ms,
+          );
+          if (self.stopped) return end();
+          self.offs.push(end);
+          off = bus.subscribe(topic, (m) => {
+            if (m.payload === null || done) return;
+            let ok = false;
+            try {
+              ok = !!predicate(m.payload);
+            } catch (e) {
+              return finish(() => reject(e));
+            }
+            if (ok) finish(() => resolve(m.payload));
+          });
+        })) as Ctx["until"],
+      async call(service: string, command: string, args: any = {}, opts: any = {}) {
+        if (self.stopped)
+          throw new CallError(service, command, "stopped", `${self.id} stopped: call not done`);
         if (service === self.id)
           throw new Error(
             `${self.id} calling its own command ${command}: call the function directly`,
           );
         self.observe("calls", `${service}.${command}`);
-        await host.ready(service);
+        try {
+          await host.ready(service);
+        } catch (e) {
+          throw new CallError(service, command, "not_running", errorText(e));
+        }
         self.flush();
         const declared = host.registry.get(service)?.commands?.[command]?.timeoutMs;
         const cause = causeStore.getStore();
         const chain = [...(cause?.chain || []), self.id];
-        // who asked travels with the call: a person's order through casa reaches luz as theirs
+        // who asked travels with the call: a person's order through a chat reaches the service it
+        // asks as theirs
         const props: Record<string, string> = { "x-chain": chain.join(",") };
-        if (cause?.by) props["x-by"] = cause.by;
-        if (cause?.via) props["x-via"] = cause.via;
-        const r = await bus.request(`${root}/${service}/cmd/${command}`, args, {
-          src: self.id,
-          timeoutMs: (declared ?? host.callTimeoutMs) + 1000,
-          props,
-        });
+        const by = opts.by ?? cause?.by,
+          via = opts.via ?? cause?.via;
+        if (by) props["x-by"] = by;
+        if (via) props["x-via"] = via;
+        let r: Msg;
+        try {
+          r = await bus.request(`${root}/${service}/cmd/${command}`, args, {
+            src: self.id,
+            timeoutMs: opts.timeoutMs ?? (declared ?? host.callTimeoutMs) + 1000,
+            props,
+          });
+        } catch (e) {
+          throw new CallError(service, command, "timeout", errorText(e));
+        }
         if (!r.payload?.ok)
-          throw new Error(`${service}.${command}: ${r.payload?.error || "no answer"}`);
+          throw new CallError(
+            service,
+            command,
+            r.payload?.code || "failed",
+            r.payload?.error || "no answer",
+          );
         return r.payload.value;
       },
       emit(event: string, payload: any = {}) {
@@ -1000,48 +1813,147 @@ export class Instance {
         self.flush();
         bus.publish(`${root}/${self.id}/event/${event}`, payload, { src: self.id });
       },
-      timer(name: string) {
+      timer(name: string, key?: string | number) {
         if (name.startsWith("@")) throw new Error(`timer names starting with @ are for schedules`);
+        if (name.startsWith("$") || name.includes("/"))
+          throw new Error(`timer ${name}: a name cannot start with $ or hold a /`);
+        const full = key === undefined ? name : `${name}/${key}`;
         return {
           in(ms: number, data: any = null) {
             return this.at(Date.now() + ms, data);
           },
           at(at: number, data: any = null) {
-            if (ignored(`timer ${name}`)) return at;
-            const cause = causeStore.getStore()?.id;
-            self.store.$timers[name] = { at, data, ...(cause ? { cause } : {}) };
-            self.dirtyStore = true;
-            self.scheduleFlush();
-            self.schedule(name, at, data);
+            if (ignored(`timer ${full}`)) return at;
+            self.setTimer(full, at, data);
             return at;
           },
           cancel() {
-            if (ignored(`cancel timer ${name}`)) return;
-            clearTimeout(self.timers.get(name));
-            if (self.store.$timers[name]) {
-              delete self.store.$timers[name];
-              self.dirtyStore = true;
-              self.scheduleFlush();
-            }
+            if (ignored(`cancel timer ${full}`)) return;
+            self.cancelTimer(full);
           },
           get due(): number | null {
-            return self.store.$timers[name]?.at ?? null;
+            return self.store.$timers[full]?.at ?? null;
           },
         };
       },
       every(ms: number, fn: () => any) {
         if (ignored("every")) return;
-        self.intervals.push(setInterval(() => self.enqueue(fn, "every"), ms));
+        // a tick that is still queued or running is not queued again (no backlog behind slow turns)
+        let pending = false;
+        self.intervals.push(
+          setInterval(() => {
+            if (pending) return;
+            pending = true;
+            const done = () => {
+              pending = false;
+            };
+            self.enqueue(fn, "every").then(done, done);
+          }, ms),
+        );
+      },
+      loop: (name: string, o: LoopOptions) => {
+        if (self.stopped) throw stoppedError(`loop ${name}`);
+        return self.loop(name, o);
+      },
+      link: (name: string, o: LinkOptions) => {
+        if (self.stopped) throw stoppedError(`link ${name}`);
+        return self.link(name, o);
+      },
+      background(work: any, then?: (r: any) => any) {
+        const p: Promise<any> = Promise.resolve().then(() =>
+          typeof work === "function" ? work() : work,
+        );
+        const back = (r: any) => {
+          if (!self.stopped && then) self.enqueue(() => then(r), "background").catch(() => {});
+        };
+        p.then(
+          (value) => back({ ok: true, value }),
+          (error) => back({ ok: false, error }),
+        );
+      },
+      sleep(ms: number) {
+        return new Promise<boolean>((resolve) => {
+          if (self.stopped) return resolve(false);
+          const end = () => {
+            clearTimeout(t);
+            resolve(false);
+          };
+          const t = setTimeout(() => {
+            const i = self.offs.indexOf(end);
+            if (i >= 0) self.offs.splice(i, 1);
+            resolve(!self.stopped);
+          }, ms);
+          self.offs.push(end);
+        });
+      },
+      blob(data: any, opts: any = {}) {
+        if (self.stopped) throw stoppedError("blob");
+        const key = host.blobs.put(data, opts);
+        return ctx.url(`/_blob/${key}${opts.name ? `/${encodeURIComponent(opts.name)}` : ""}`, {
+          public: opts.public,
+        });
+      },
+      url(path: string, opts: any = {}) {
+        const base = opts.public ? host.urls.public : host.urls.local;
+        if (!base)
+          throw new Error(
+            opts.public ? "no public URL: set PUBLIC_URL for the runtime" : "no HTTP server",
+          );
+        return `${base.replace(/\/+$/, "")}${path.startsWith("/") ? "" : "/"}${path}`;
+      },
+      udp() {
+        if (self.stopped) throw stoppedError("udp");
+        const s = own(host.io.transports.udp());
+        const send = s.send.bind(s);
+        (s as UdpSocket).send = (data, port, h) => {
+          if (self.stopped) return;
+          self.observe("out", `udp:${h}:${port}`);
+          send(data, port, h);
+        };
+        return s;
+      },
+      ws(url: string, opts?: any) {
+        if (self.stopped) throw stoppedError("ws");
+        try {
+          self.observe("out", `ws:${new URL(url).host}`);
+        } catch {}
+        const c = own(host.io.transports.ws(url, opts));
+        const send = c.send.bind(c);
+        (c as WsConn).send = (data) => {
+          if (self.stopped) return;
+          send(data);
+        };
+        return c;
       },
       services(contract?: string) {
         return [...host.registry.values()].filter(
           (m: any) => !contract || m.provides?.includes(contract),
         );
       },
-      async notify(text: string, extra: any = {}) {
-        const n = ctx.services("notifier")[0];
-        if (!n) throw new Error("no notifier service");
-        return ctx.call(n.id as any, "send", { text, ...extra });
+      notify: (text: string, opts?: NotifyOptions) => self.notify(text, opts),
+      notices: {
+        async edit(sent: Sent, patch: { text?: string; buttons?: any[] }) {
+          await Promise.all(
+            (sent?.sent || []).map((s) =>
+              ctx
+                .call(s.service as any, "edit", {
+                  chat: s.chat,
+                  message_id: s.message_id,
+                  ...patch,
+                })
+                .catch((e) => self.log.warn(`edit on ${s.service}: ${errorText(e)}`)),
+            ),
+          );
+        },
+        async delete(sent: Sent) {
+          await Promise.all(
+            (sent?.sent || []).map((s) =>
+              ctx
+                .call(s.service as any, "delete", { chat: s.chat, message_id: s.message_id })
+                .catch((e) => self.log.warn(`delete on ${s.service}: ${errorText(e)}`)),
+            ),
+          );
+        },
       },
       async provide(spec: ServiceSpec) {
         if (self.stopped) throw stoppedError(`provide ${spec.id}`);
@@ -1091,3 +2003,6 @@ export class Instance {
     return ctx;
   }
 }
+
+/** A value against a setting's spec, for whoever sets it from outside (studio forms). */
+export const checkSetting = (spec: any, v: any, name: string) => check(spec, v, name);

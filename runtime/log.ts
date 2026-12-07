@@ -29,7 +29,7 @@ function show(x: any): string {
   }
 }
 
-export function log(level: Level, scope: string, ...a: any[]) {
+export function log(level: Level, scope: string, ...a: any[]): Entry {
   const e: Entry = { at: Date.now(), level, scope, text: a.map(show).join(" ") };
   recent.push(e);
   if (recent.length > MAX) recent.splice(0, recent.length - MAX);
@@ -37,18 +37,24 @@ export function log(level: Level, scope: string, ...a: any[]) {
     try {
       l(e);
     } catch {}
-  if (ORDER[level] < logConfig.min) return;
-  logConfig.write(
-    `${logConfig.time ? new Date(e.at).toISOString() + " " : ""}${level.toUpperCase().padEnd(5)} [${scope}] ${e.text}`,
-  );
+  if (ORDER[level] >= logConfig.min)
+    logConfig.write(
+      `${logConfig.time ? new Date(e.at).toISOString() + " " : ""}${level.toUpperCase().padEnd(5)} [${scope}] ${e.text}`,
+    );
+  return e;
 }
 
-/** A logger bound to a scope: `const l = logger("z2m"); l.info("…")`. */
-export function logger(scope: string) {
-  return {
-    debug: (...a: any[]) => log("debug", scope, ...a),
-    info: (...a: any[]) => log("info", scope, ...a),
-    warn: (...a: any[]) => log("warn", scope, ...a),
-    error: (...a: any[]) => log("error", scope, ...a),
-  };
+/** A logger bound to a scope: `const l = logger("z2m"); l.info("…")`. `tap` also gets each entry
+ * (a service's logger publishes its lines on MQTT: home/<id>/$log). */
+export function logger(scope: string, tap?: (e: Entry) => void) {
+  const at =
+    (level: Level) =>
+    (...a: any[]) => {
+      const e = log(level, scope, ...a);
+      if (tap)
+        try {
+          tap(e);
+        } catch {}
+    };
+  return { debug: at("debug"), info: at("info"), warn: at("warn"), error: at("error") };
 }

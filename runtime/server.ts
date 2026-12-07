@@ -11,15 +11,19 @@ export type Mount = {
   handle: (req: IncomingMessage, res: ServerResponse, body: Buffer) => any;
 };
 
+export class TooLarge extends Error {}
+
 export function readBody(req: IncomingMessage, limit = 10 * 1024 * 1024): Promise<Buffer> {
   return new Promise((resolve, reject) => {
+    const declared = Number(req.headers["content-length"]);
+    if (declared > limit) return reject(new TooLarge(`body over ${limit} bytes`));
     const chunks: Buffer[] = [];
     let n = 0;
     req.on("data", (c: Buffer) => {
       n += c.length;
       if (n > limit) {
-        reject(new Error("body too large"));
-        req.destroy();
+        reject(new TooLarge(`body over ${limit} bytes`));
+        req.pause();
       } else chunks.push(c);
     });
     req.on("end", () => resolve(Buffer.concat(chunks)));
@@ -88,6 +92,21 @@ export async function handleRoute(
   }
 }
 
+/** GET /_blob/<key>[/<name>]: a file a service handed out (ctx.blob), while it lasts. */
+export function blob(
+  host: Host,
+  path: string,
+): { status: number; body: any; headers: Record<string, string> } {
+  const m = /^\/_blob\/([0-9a-f]{16,64})(\/[^/]*)?$/.exec(path);
+  const b = m ? host.blobs.get(m[1]) : null;
+  if (!b) return { status: 404, body: { error: "no such file (or it expired)" }, headers: {} };
+  return {
+    status: 200,
+    body: Buffer.from(b.data),
+    headers: { "content-type": b.type, "cache-control": "private, max-age=300" },
+  };
+}
+
 /** GET /healthz (a container's healthcheck): 200 while the runtime is connected to the broker, 503
  * when it is not, with how many services run. Nothing else: no ids, state or settings (it needs no
  * token). A service's own health is on MQTT ($health, `ctl health`). */
@@ -107,17 +126,24 @@ export function startServer(
   const mounts = (opts.mounts || []).slice().sort((a, b) => b.prefix.length - a.prefix.length);
   const server = createServer(async (req, res) => {
     try {
-      const raw = await readBody(req);
       const path = new URL(req.url || "/", "http://x").pathname;
-      if (path === "/healthz" && (req.method === "GET" || req.method === "HEAD")) {
+      const get = req.method === "GET" || req.method === "HEAD";
+      if (path === "/healthz" && get) {
         const h = health(host);
         return send(res, h.status, h.body);
+      }
+      if (path.startsWith("/_blob/") && get) {
+        const b = blob(host, path);
+        return send(res, b.status, b.body, b.headers);
       }
       const m = mounts.find(
         (m) =>
           path === m.prefix || path.startsWith(m.prefix.endsWith("/") ? m.prefix : m.prefix + "/"),
       );
-      if (m) return await m.handle(req, res, raw);
+      if (m) return await m.handle(req, res, await readBody(req));
+      // a route says how much it reads: a larger body is refused before it is read
+      const r0 = host.route(req.method || "GET", path);
+      const raw = await readBody(req, r0 ? r0.instance.maxBytes(r0.key) : 1024 * 1024);
       const r = await handleRoute(
         host,
         req.method || "GET",
@@ -128,6 +154,10 @@ export function startServer(
       if (!r) return send(res, 404, { error: `no route ${req.method} ${path}` });
       send(res, r.status, r.body, r.headers);
     } catch (e: any) {
+      if (e instanceof TooLarge) {
+        res.setHeader("connection", "close");
+        return send(res, 413, { error: e.message });
+      }
       log.error(`${req.method} ${req.url}:`, e);
       if (!res.headersSent) send(res, 500, { error: e?.message || String(e) });
     }

@@ -35,12 +35,24 @@ export type HttpRequest = {
   timeoutMs?: number;
   /** Cancels the request (the runtime gives each service's requests one, aborted when it stops). */
   signal?: AbortSignal;
-  /** How to read the answer: json (default when the answer says so), text or buffer. */
-  as?: "json" | "text" | "buffer";
+  /** How to read the answer: json (default when the answer says so), text, buffer, or stream
+   * (an async iterable of chunks, for a long read: a camera's live video). timeoutMs then counts
+   * until the answer starts; the signal (the service stopping) ends it. */
+  as?: "json" | "text" | "buffer" | "stream";
   /** Do not throw on a non-2xx answer. */
   okStatuses?: "any";
+  /** Accept a self-signed certificate (a device on the LAN). */
+  insecure?: boolean;
+  /** A request that only reads (an API that reads with POST): sent in a dry run too. */
+  read?: boolean;
 };
-export type HttpResponse<T = any> = { status: number; headers: Record<string, string>; body: T };
+export type HttpResponse<T = any> = {
+  status: number;
+  headers: Record<string, string>;
+  body: T;
+  /** A dry run did not send it: the body is made up ({ ok: true, dryRun: true, result: {} }). */
+  dryRun?: boolean;
+};
 export interface HttpClient {
   request<T = any>(url: string, req?: HttpRequest): Promise<HttpResponse<T>>;
 }
@@ -92,7 +104,9 @@ function prepare(req: HttpRequest) {
   };
 }
 
-function read(raw: Buffer, contentType: string, as?: HttpRequest["as"]): any {
+/** The body as asked. An error status's body that is not JSON (a proxy's "Bad Gateway" page)
+ * comes back as text, so the status is what the caller sees, not a parse error. */
+export function read(raw: Buffer, contentType: string, as?: HttpRequest["as"], status = 200): any {
   if (as === "buffer") return raw;
   const text = raw.toString("utf8");
   if (as === "text") return text;
@@ -100,7 +114,7 @@ function read(raw: Buffer, contentType: string, as?: HttpRequest["as"]): any {
     try {
       return JSON.parse(text);
     } catch (e) {
-      if (as === "json") throw e;
+      if (as === "json" && status >= 200 && status < 300) throw e;
     }
   }
   return text;
@@ -126,16 +140,28 @@ export const network: HttpClient = {
         const signal = req.signal
           ? AbortSignal.any([AbortSignal.timeout(timeoutMs), req.signal])
           : AbortSignal.timeout(timeoutMs);
-        const r = await fetch(url, { method, headers, body: body as any, signal });
+        const r = await fetch(url, {
+          method,
+          headers,
+          body: body as any,
+          signal: req.as === "stream" ? (req.signal ?? undefined) : signal,
+          ...(req.insecure ? { tls: { rejectUnauthorized: false } } : {}),
+        } as any);
         status = r.status;
         rh = Object.fromEntries(r.headers as any);
+        if (req.as === "stream") {
+          if (req.okStatuses !== "any" && (status < 200 || status >= 300))
+            throw new HttpError(status, await r.text().catch(() => ""), url);
+          return { status, headers: rh, body: r.body as any };
+        }
         raw = Buffer.from(await r.arrayBuffer());
       } catch (e: any) {
         throw req.signal?.aborted ? cancelled() : e?.name === "TimeoutError" ? timeoutError() : e;
       }
     } else {
       const mod = await import(url.startsWith("https:") ? "node:https" : "node:http");
-      ({ status, rh, raw } = await new Promise<any>((resolve, reject) => {
+      let stream: any;
+      ({ status, rh, raw, stream } = await new Promise<any>((resolve, reject) => {
         const r = mod.request(
           url,
           {
@@ -144,8 +170,19 @@ export const network: HttpClient = {
               ...headers,
               ...(body !== undefined ? { "content-length": String(Buffer.byteLength(body)) } : {}),
             },
+            ...(req.insecure ? { rejectUnauthorized: false } : {}),
           },
           (res) => {
+            if (req.as === "stream") {
+              clearTimeout(timer);
+              resolve({
+                status: res.statusCode || 0,
+                rh: res.headers as any,
+                raw: null,
+                stream: res,
+              });
+              return;
+            }
             const chunks: Buffer[] = [];
             res.on("data", (c: Buffer) => chunks.push(c));
             res.on("end", () => {
@@ -174,8 +211,15 @@ export const network: HttpClient = {
         if (body !== undefined) r.write(body);
         r.end();
       }));
+      if (stream) {
+        if (req.okStatuses !== "any" && (status < 200 || status >= 300)) {
+          stream.destroy();
+          throw new HttpError(status, "", url);
+        }
+        return { status, headers: rh, body: stream };
+      }
     }
-    const out = read(raw, rh["content-type"] || "", req.as);
+    const out = read(raw, rh["content-type"] || "", req.as, status);
     if (req.okStatuses !== "any" && (status < 200 || status >= 300))
       throw new HttpError(
         status,
@@ -194,7 +238,8 @@ export async function getJSON<T = any>(
   return (await network.request<T>(url, { ...opts, as: "json" })).body;
 }
 
-/** Wraps a client so that a dry run sends only GET/HEAD requests and logs the rest. */
+/** Wraps a client so that a dry run sends only GET/HEAD requests (and those marked `read`) and
+ * logs the rest. A request not sent answers 200 with `dryRun: true` and a made-up body. */
 export function dryRun(inner: HttpClient, log: (line: string) => void): HttpClient {
   return {
     async request(url, req = {}) {
@@ -202,11 +247,16 @@ export function dryRun(inner: HttpClient, log: (line: string) => void): HttpClie
         req.method ||
         (req.json !== undefined || req.form || req.body !== undefined ? "POST" : "GET")
       ).toUpperCase();
-      if (method === "GET" || method === "HEAD") return inner.request(url, req);
+      if (method === "GET" || method === "HEAD" || req.read) return inner.request(url, req);
       log(
         `[dry run] ${method} ${url.replace(/bot\d+:[\w-]+/, "bot…")}${req.json !== undefined ? " " + JSON.stringify(req.json).slice(0, 200) : ""}`,
       );
-      return { status: 0, headers: {}, body: { ok: true, dryRun: true, result: {} } as any };
+      return {
+        status: 200,
+        headers: {},
+        body: { ok: true, dryRun: true, result: {} } as any,
+        dryRun: true,
+      };
     },
   };
 }

@@ -25,11 +25,14 @@ import { logger } from "./log.ts";
 import type { Observable as Obs } from "./rx.ts";
 import { generateTypes, type Schema, type TypeSpec } from "./schema.ts";
 import { secret as readSecret } from "./secrets.ts";
+import { dryTransports, network as netTransports, type Transports } from "./transports.ts";
 
 export type { Msg } from "./bus.ts";
+export { CallError, type CallErrorCode, CodedError, errorText } from "./errors.ts";
 export type { FilePart, HttpRequest, HttpResponse } from "./http.ts";
 export { Instance } from "./instance.ts";
 export type { Schema, TypeSpec } from "./schema.ts";
+export type { UdpSocket, WsConn, WsOptions } from "./transports.ts";
 export type ArgSpec = TypeSpec;
 
 // ---------------------------------------------------------------------------------------------
@@ -74,7 +77,9 @@ type ReturnsOf<K, C> = C extends keyof CommandsOf<K>
     ? R
     : any
   : any;
-type ArgsParam<A> = {} extends A ? [args?: A] : [args: A];
+/** Options of one call: on whose behalf (a person, through which surface), and how long to wait. */
+export type CallOptions = { by?: string; via?: string; timeoutMs?: number };
+type ArgsParam<A> = {} extends A ? [args?: A, opts?: CallOptions] : [args: A, opts?: CallOptions];
 /** One of the services a pattern matches, with its state: narrow on `id`. */
 export type Each<P> = { [K in Matching<P>]: { id: K; state: StateOf<K> } }[Matching<P>];
 /** Services that provide a contract ("light", "notifier"...). */
@@ -99,26 +104,29 @@ type Base<T> = T extends { type: "number" }
             ? Array<FromSpec<O>>
             : T extends { type: "array" }
               ? any[]
-              : T extends { type: "object"; props: infer P }
-                ? DataOf<P>
-                : T extends { type: "object"; of: infer O }
-                  ? Record<string, FromSpec<O>>
-                  : T extends { type: "object" }
-                    ? Record<string, any>
-                    : any;
+              : T extends { type: "union"; variants: infer V }
+                ? Variant<V>
+                : T extends { type: "object"; props: infer P }
+                  ? DataOf<P>
+                  : T extends { type: "object"; of: infer O }
+                    ? Record<string, FromSpec<O>>
+                    : T extends { type: "object" }
+                      ? Record<string, any>
+                      : any;
+type Variant<V> = V extends readonly (infer X)[] ? FromSpec<X> : any;
 export type FromSpec<T> = T extends { nullable: true } ? Base<T> | null : Base<T>;
 type Simplify<T> = { [K in keyof T]: T[K] } & {};
+type Given<T> = T extends { required: true }
+  ? true
+  : T extends { default: {} | null }
+    ? true
+    : false;
+/** A command's arguments as its run() gets them: required ones and those with a default are there. */
 export type ArgsFromSpec<A> = Simplify<
   {
-    [K in keyof A as K extends "*" ? never : A[K] extends { required: true } ? K : never]: FromSpec<
-      A[K]
-    >;
+    [K in keyof A as K extends "*" ? never : Given<A[K]> extends true ? K : never]: FromSpec<A[K]>;
   } & {
-    [K in keyof A as K extends "*"
-      ? never
-      : A[K] extends { required: true }
-        ? never
-        : K]?: FromSpec<A[K]>;
+    [K in keyof A as K extends "*" ? never : Given<A[K]> extends true ? never : K]?: FromSpec<A[K]>;
   } & ("*" extends keyof A ? Record<string, any> : {})
 >;
 export type DataOf<P> = Simplify<
@@ -129,8 +137,16 @@ export type DataOf<P> = Simplify<
 type WithTypes<S, Ty> = Simplify<Omit<S, keyof Ty> & { [K in keyof Ty]: FromSpec<Ty[K]> }>;
 type EventDef = string | { doc?: string; payload?: Schema };
 /** A setting: its type (a TypeSpec, with a doc for whoever sets it) and its default. Without a
- * default (or with null) it is null until someone sets it. */
-export type SettingSpec = TypeSpec & { doc: string; default?: any };
+ * default (or with null) it is null until someone sets it.
+ * - `live: true`: a change applies without a restart (ctx.settings changes, onSettings is called).
+ * - `fromHome: "quiet.from"`: while nobody has set it, its value is that field of the built-in
+ *   `home` service's state (the house's facts, set once), else its default. */
+export type SettingSpec = TypeSpec & {
+  doc: string;
+  default?: any;
+  live?: boolean;
+  fromHome?: string;
+};
 /** What "working" means for one of a service's links, and how the runtime recovers it (see
  * Instance.armWatchdogs). check: true = fine; a string (what is wrong), false or a throw = not.
  * staleMs: the service calls ctx.beat(name) at least this often once it has started to. */
@@ -176,10 +192,171 @@ export type HttpIn = {
 /** What a route answers: { status, body, headers }, or any value (200, JSON). */
 export type HttpOut = { status?: number; body?: any; headers?: Record<string, string> } | any;
 
-/** What a service sees. S: its state, St: its store, Ev: its events' payloads, Se: its settings. */
-export interface Ctx<S = any, St = any, Ev = Record<string, any>, Se = Record<string, any>> {
+/** How work that ran outside a turn ended (ctx.background). */
+export type Outcome<T> = { ok: true; value: T } | { ok: false; error: any };
+
+/** A loop the runtime runs for a service (ctx.loop): one round at a time, never overlapping. */
+export type LoopOptions<T = any> = {
+  /** Time from the end of one round to the start of the next (ms), or a function of the last
+   * round's value: adaptive polling. */
+  every: number | ((value: T | undefined) => number);
+  /** The round's I/O, outside the service's turn (a request, a read): its value goes to run().
+   * The signal aborts when the service stops. */
+  work?: (signal: AbortSignal) => Promise<T> | T;
+  /** In the service's turn, with work()'s value (or alone, without work). */
+  run?: (value: T) => any;
+  /** After a failed round: wait `min` (default: every, at least 1 s), doubling up to `max`
+   * (default 5 min). false: always `every`. */
+  backoff?: { min?: number; max?: number } | false;
+  /** A watchdog (declared in `watchdogs` with staleMs) to beat after each good round. */
+  beat?: string;
+  /** First round at once (default), or after `every`. */
+  now?: boolean;
+};
+export type LoopHandle = {
+  /** The next round now (or right after the one running): a refresh asked for. */
+  now(): void;
+  stop(): void;
+  /** Failed rounds in a row. */
+  readonly failures: number;
+  /** The last failure's text, until a round succeeds. */
+  readonly error: string | null;
+};
+
+/** A connection the runtime keeps up for a service (ctx.link): connect, reconnect with backoff,
+ * say an error once, close politely on stop. */
+export type LinkOptions<C = any> = {
+  /** Opens the connection (outside the turn); throws when it cannot. Aborted on stop or timeout. */
+  connect: (signal: AbortSignal) => Promise<C>;
+  /** How the connection says it dropped: call `drop(reason)` (an "close" event, an error). */
+  watch?: (conn: C, drop: (reason?: string) => void) => void;
+  /** A sign of life every checkEveryMs (a ping, a read): throws or answers false when dead. */
+  check?: (conn: C) => any;
+  checkEveryMs?: number;
+  /** Closes it politely (on stop, or when it is dropped). The runtime waits Host.stopDeadlineMs. */
+  close?: (conn: C) => any;
+  /** connect() longer than this fails (default 15 s). */
+  timeoutMs?: number;
+  /** Before trying again: min (default 5 s) doubling to max (default 5 min). */
+  backoff?: { min?: number; max?: number };
+  /** In a dry run the link stays down unless true (a session may change the device). */
+  dryRun?: boolean;
+  /** In the service's turn, when it comes up / goes down. */
+  up?: (conn: C) => any;
+  down?: (reason: string) => any;
+  /** Writes `connected` and `error` into the state (default true; false: neither; or other
+   * field names). */
+  state?: boolean | { connected?: string; error?: string };
+};
+export type Link<C = any> = {
+  readonly current: C | null;
+  readonly up: boolean;
+  readonly error: string | null;
+  /** The connection, or throws "<name>: not connected (reason)". */
+  require(): C;
+  /** It dropped: close it and connect again (with backoff). */
+  drop(reason?: string): void;
+};
+
+/** One sent notice: where it went (plain data: keep it in the store to edit it later). */
+export type Sent = {
+  sent: { service: string; chat: any; message_id: any }[];
+  failed: { service: string; error: string }[];
+  /** Kept in the outbox to be tried again (notify with `durable`). */
+  queued?: boolean;
+  [k: string]: any;
+};
+export type NotifyOptions = {
+  /** Who is told: "owner", "house" (the default of the notifier), or a chat id. */
+  to?: string | number;
+  /** Which notifiers (service ids; default: every service that provides "notifier"). */
+  via?: string[];
+  buttons?: any[];
+  photo?: string;
+  silent?: boolean;
+  /** Kept and tried again (backoff, across restarts) until `deadlineMs` when it fails; `key`
+   * replaces a queued notice with the same key. */
+  durable?: { key?: string; deadlineMs?: number };
+  [k: string]: any;
+};
+
+/** A chat command a service declares (`chat.commands`): "/casa args" in a chat. */
+export type ChatInput = {
+  command: string;
+  /** What follows the command. */
+  args: string;
+  text?: string;
+  chat?: any;
+  from?: any;
+  message_id?: any;
+  /** The chat service it came through. */
+  via?: string;
+};
+/** A button a service's message carried ("<service>:<data>"), pressed. */
+export type ButtonPress = {
+  /** The data after "<service>:". */
+  data: string;
+  chat?: any;
+  from?: any;
+  message_id?: any;
+  callback_id?: any;
+  via?: string;
+};
+
+/** What a service sees. S: its state, St: its store, Ev: its events' payloads, Se: its settings,
+ * L: its memory per instance (`local`). */
+export interface Ctx<
+  S = any,
+  St = any,
+  Ev = Record<string, any>,
+  Se = Record<string, any>,
+  L = any,
+> {
   readonly id: string;
   readonly root: string;
+  /** Memory of this instance (the spec's `local()`): gone on restart, reload or settings change. */
+  readonly local: L;
+  /** Aborted when the service stops (restart, reload, settings): for loops and requests. */
+  readonly signal: AbortSignal;
+  /** False once the service has stopped. */
+  readonly alive: boolean;
+  /** Runs `work` outside the turn; `then` gets its outcome in a turn of its own (not if the
+   * service stopped meanwhile). */
+  background<T>(work: Promise<T> | (() => Promise<T> | T), then?: (r: Outcome<T>) => any): void;
+  /** A pause outside the turn; false if the service stopped meanwhile. */
+  sleep(ms: number): Promise<boolean>;
+  /** A loop the runtime runs: rounds never overlap, I/O outside the turn, backoff on failure. */
+  loop<T = any>(name: string, opts: LoopOptions<T>): LoopHandle;
+  /** A connection the runtime keeps up (see LinkOptions). */
+  link<C = any>(name: string, opts: LinkOptions<C>): Link<C>;
+  /** Another service's current state, without waiting (null until known): the first use starts
+   * keeping it fresh. "mqtt:<topic>" for a foreign retained topic. */
+  latest<K extends ServiceId>(service: K): StateOf<K> | null;
+  latest(topic: `mqtt:${string}`): any;
+  /** Waits until another service's state satisfies `predicate` (its current state counts), up to
+   * `ms`; the state. Does not hold the turn: the service's other handlers run meanwhile. Throws
+   * (code "timeout") when it does not happen. */
+  until<K extends ServiceId>(
+    service: K,
+    predicate: (state: StateOf<K>) => boolean,
+    ms: number,
+  ): Promise<StateOf<K>>;
+  /** A file for other programs (a picture, a clip), served by the runtime for ttlMs (default
+   * 10 min): its URL (local, or PUBLIC_URL's with `public`). */
+  blob(
+    data: Buffer | Uint8Array | string,
+    opts?: { type?: string; ttlMs?: number; public?: boolean; name?: string },
+  ): string;
+  /** A URL on this runtime's HTTP server: local (http://127.0.0.1:<port>), or PUBLIC_URL's. */
+  url(path: string, opts?: { public?: boolean }): string;
+  /** Raw transports the runtime owns: closed on stop, silent in a dry run, faked in tests. */
+  udp(): import("./transports.ts").UdpSocket;
+  ws(url: string, opts?: import("./transports.ts").WsOptions): import("./transports.ts").WsConn;
+  /** Changes or removes a notice sent with notify. */
+  notices: {
+    edit(sent: Sent, patch: { text?: string; buttons?: any[] }): Promise<void>;
+    delete(sent: Sent): Promise<void>;
+  };
   /** Its settings (declared in `settings`, set in the app: studio, chat, `ctl call <id> settings`).
    * A change restarts the service (or calls its onSettings). */
   readonly settings: Se;
@@ -210,10 +387,11 @@ export interface Ctx<S = any, St = any, Ev = Record<string, any>, Se = Record<st
   react<T>(stream$: Obs<T>, fn: (value: T) => any): void;
   /** Simple forms: events ("doorbell/event/press") or raw MQTT ("mqtt:hap/#"). */
   on(pattern: string, fn: (m: Msg) => any): void;
-  /** Simple form of states$: fn(state, id). */
+  /** Simple form of states$: fn(state, id). changesOnly: not the current state, only changes. */
   watch<P extends Pattern>(
     pattern: P,
     fn: (state: Each<P>["state"], id: Each<P>["id"]) => any,
+    opts?: { changesOnly?: boolean },
   ): void;
   /** Another service's current state. */
   get<K extends ServiceId>(service: K): Promise<StateOf<K> | null>;
@@ -228,14 +406,17 @@ export interface Ctx<S = any, St = any, Ev = Record<string, any>, Se = Record<st
     event: E,
     ...payload: {} extends Ev[E] ? [payload?: Ev[E]] : [payload: Ev[E]]
   ): void;
-  /** A durable timer: survives restarts (in $store). Its handler is `timers[name]`. */
-  timer(name: string): Timer;
+  /** A durable timer: survives restarts (in $store). Its handler is `timers[name]`. With a key,
+   * one timer per key (a notice, a device): the handler gets it as its third argument. */
+  timer(name: string, key?: string | number): Timer;
   /** A plain interval while the service runs (not durable: use timers or schedules for that). */
   every(ms: number, fn: () => any): void;
   /** Every service's $meta, or the ones that provide a contract. */
   services(contract?: string): any[];
-  /** A message to the house (the first service that provides "notifier"). */
-  notify(text: string, extra?: any): Promise<any>;
+  /** A message to people, through every service that provides "notifier" (or `via`): to the
+   * owner or the house. Answers where it went (keep it to edit it); throws only when every
+   * notifier failed and it is not `durable`. */
+  notify(text: string, opts?: NotifyOptions): Promise<Sent>;
   /** Starts a child service (an integration's devices): stopped with its parent. */
   provide(spec: ServiceSpec): Promise<void>;
   mqtt: {
@@ -262,10 +443,24 @@ export interface Ctx<S = any, St = any, Ev = Record<string, any>, Se = Record<st
   error(...a: any[]): void;
 }
 
+/** What a command is for, so surfaces (a chat, a panel, an LLM's tools) can tell:
+ * - action: does something people ask for (the default);
+ * - query: only answers (safe to try);
+ * - config: changes how the service works (settings-like: owners);
+ * - internal: for other services and apps, not people. */
+export type CommandKind = "action" | "query" | "config" | "internal";
 export type CommandSpec = {
   doc: string;
   args?: Schema;
   returns?: TypeSpec;
+  kind?: CommandKind;
+  /** Asked before it runs, by surfaces that run it for people: "Factory reset the thermostat?". */
+  confirm?: string;
+  /** For language models: when to use it, beyond `doc` (which people read). */
+  hint?: string;
+  /** Also offered as an HTTP route ("POST /push/press"): the JSON body (and query) are its
+   * arguments, validated; the answer is its value (400 invalid, 500 failed, or the error's status). */
+  route?: string;
   /** How long a caller waits for the answer (default 10 s); also how long its turn may take. */
   timeoutMs?: number;
   /** Who it is for: "household" (any surface) or "owner" (hidden from the house chat). */
@@ -284,6 +479,34 @@ export type ScheduleSpec = {
   catchUp?: boolean;
   run: (ctx: any) => any;
 };
+/** An HTTP route with checks: the body and query validated, a size limit before it is read. */
+export type RouteSpec<Cx = any> = {
+  body?: Schema;
+  query?: Schema;
+  /** Largest body read (default 1 MB); a larger one is refused with 413 before it is read. */
+  maxBytes?: number;
+  run: (ctx: Cx, req: HttpIn) => HttpOut | Promise<HttpOut>;
+};
+export type RouteDef<Cx = any> =
+  | ((ctx: Cx, req: HttpIn) => HttpOut | Promise<HttpOut>)
+  | RouteSpec<Cx>;
+
+/** Chat commands and buttons a service declares; chat services route them (integrations/lib/chat.ts). */
+export type ChatSpec<Cx = any> = {
+  /** "/name args": the answer, if any, is sent back to the chat. */
+  commands?: Record<
+    string,
+    { doc: string; access?: "household" | "owner"; run: (ctx: Cx, input: ChatInput) => any }
+  >;
+  /** A button of one of its messages ("<id>:<data>") was pressed: the answer, if text, is shown
+   * to who pressed it. */
+  buttons?: (ctx: Cx, press: ButtonPress) => any;
+};
+
+/** What a service needs to work: without them it stays idle (no setup, timers or routes), sets
+ * state.error, says why once, and refuses its commands (all but `settings`) with the reason. */
+export type Requires = { settings?: string[]; secrets?: string[] };
+
 /** A service, as the runtime keeps it (untyped). */
 export type ServiceSpec = {
   id: string;
@@ -293,16 +516,35 @@ export type ServiceSpec = {
   provides?: string[];
   state?: Record<string, any>;
   store?: Record<string, any>;
+  /** Memory per instance: ctx.local (fresh on each start; not on the broker). */
+  local?: () => any;
+  /** State fields that only hold while the service runs (a link's `connected`): set to these
+   * values when it stops and before it starts, so a crash does not leave them retained. */
+  volatile?: Record<string, any>;
+  /** Publish every setState, also when nothing changed (a device mirror: a report is news). */
+  alwaysPublish?: boolean;
+  requires?: Requires;
+  /** The store's shape version; an older retained store goes through migrate() at start. */
+  storeVersion?: number;
+  migrate?: (store: any, from: number) => any;
+  /** Rules across settings: a text (what is wrong) refuses the change. */
+  validateSettings?: (settings: any) => string | boolean | null | undefined;
+  /** State fields whose changes are emitted as `changed { field, value, before }` events. */
+  changes?: string[];
+  /** One line for people about the state ("On until 21:05"): published as $summary. */
+  summary?: (state: any) => string;
+  chat?: ChatSpec;
   /** Types of state fields whose default says too little (null, {}, []). */
   types?: Schema;
   /** The state may carry fields not listed (a device mirrors what it reports). */
   openState?: boolean;
   commands?: Record<string, CommandSpec>;
   events?: Record<string, EventDef>;
-  timers?: Record<string, (ctx: any, data: any) => any>;
+  timers?: Record<string, (ctx: any, data: any, key?: string) => any>;
   schedules?: Record<string, ScheduleSpec>;
-  /** HTTP routes on the runtime's server: "POST /hooks/diun": (ctx, req) => answer. */
-  routes?: Record<string, (ctx: any, req: HttpIn) => HttpOut | Promise<HttpOut>>;
+  /** HTTP routes on the runtime's server: "POST /hooks/diun": (ctx, req) => answer, or a
+   * RouteSpec with checks. */
+  routes?: Record<string, RouteDef>;
   /** Configuration set in the app, typed, with defaults: ctx.settings; a `settings` command. */
   settings?: Record<string, SettingSpec>;
   /** Called after settings changed (names of the changed ones); without it, the service restarts. */
@@ -313,7 +555,31 @@ export type ServiceSpec = {
   stop?: (ctx: any) => any;
 };
 
-type C<S, St, Ty, E, Se = {}> = Ctx<WithTypes<S, Ty>, St, PayloadsOf<E>, SettingsOf<Se>>;
+type C<S, St, Ty, E, Se = {}, L = {}> = Ctx<WithTypes<S, Ty>, St, PayloadsOf<E>, SettingsOf<Se>, L>;
+type Field<D, K extends string> = K extends keyof D ? Exclude<D[K], undefined> : {};
+type LocalOf<D> = "local" extends keyof D
+  ? Exclude<D["local" & keyof D], undefined> extends () => infer L
+    ? L
+    : {}
+  : {};
+type DeclCtx<D> = C<
+  Field<D, "state">,
+  Field<D, "store">,
+  Field<D, "types">,
+  Field<D, "events">,
+  Field<D, "settings">,
+  LocalOf<D>
+>;
+/** The ctx type a service's helpers take, from its declarations (constants), so a helper outside
+ * defineService sees typed state, store, settings and local:
+ *   const state = { on: false }; const settings = { … } as const;
+ *   type C = CtxOf<{ state: typeof state; settings: typeof settings }>;
+ * A helper in another file can also take CtxOf<typeof theService>. */
+export type CtxOf<D> = D extends { readonly __ctx?: infer X }
+  ? [Exclude<X, undefined>] extends [never]
+    ? DeclCtx<D>
+    : Exclude<X, undefined>
+  : DeclCtx<D>;
 /** Declares a service; types its ctx from its state, store, `types` and events, and each
  * command's arguments from their specs. */
 export function defineService<
@@ -323,6 +589,7 @@ export function defineService<
   const A extends Record<string, Schema> = {},
   const E extends Record<string, EventDef> = {},
   const Se extends Record<string, SettingSpec> = {},
+  L = {},
 >(spec: {
   id: string;
   kind?: string;
@@ -333,10 +600,20 @@ export function defineService<
   store?: St;
   types?: Ty;
   openState?: boolean;
+  local?: () => L;
+  volatile?: Partial<S>;
+  alwaysPublish?: boolean;
+  requires?: { settings?: (keyof Se & string)[]; secrets?: string[] };
+  storeVersion?: number;
+  migrate?: (store: any, from: number) => St | Record<string, any>;
+  validateSettings?: (settings: SettingsOf<Se>) => string | boolean | null | undefined;
+  changes?: (keyof S & string)[] | string[];
+  summary?: (state: WithTypes<S, Ty>) => string;
   events?: E;
   settings?: Se;
-  onSettings?: (ctx: C<S, St, Ty, E, Se>, changed: (keyof Se & string)[]) => any;
-  watchdogs?: Record<string, WatchdogSpec<C<S, St, Ty, E, Se>>>;
+  onSettings?: (ctx: C<S, St, Ty, E, Se, L>, changed: (keyof Se & string)[]) => any;
+  watchdogs?: Record<string, WatchdogSpec<C<S, St, Ty, E, Se, L>>>;
+  chat?: ChatSpec<C<S, St, Ty, E, Se, L>>;
   commands?: {
     [K in keyof A]: {
       doc: string;
@@ -345,22 +622,31 @@ export function defineService<
       timeoutMs?: number;
       access?: "household" | "owner";
       concurrent?: boolean;
+      kind?: CommandKind;
+      confirm?: string;
+      hint?: string;
+      route?: string;
       run: (
-        ctx: C<S, St, Ty, E, Se>,
+        ctx: C<S, St, Ty, E, Se, L>,
         args: ArgsFromSpec<A[K]>,
         meta: { by?: string; via?: string; from?: string },
       ) => any;
     };
   };
-  timers?: Record<string, (ctx: C<S, St, Ty, E, Se>, data: any) => any>;
+  timers?: Record<string, (ctx: C<S, St, Ty, E, Se, L>, data: any, key?: string) => any>;
   schedules?: Record<
     string,
-    { cron: string; doc?: string; catchUp?: boolean; run: (ctx: C<S, St, Ty, E, Se>) => any }
+    {
+      cron: string;
+      doc?: string;
+      catchUp?: boolean;
+      run: (ctx: C<S, St, Ty, E, Se, L>) => any;
+    }
   >;
-  routes?: Record<string, (ctx: C<S, St, Ty, E, Se>, req: HttpIn) => HttpOut | Promise<HttpOut>>;
-  setup?: (ctx: C<S, St, Ty, E, Se>) => any;
-  stop?: (ctx: C<S, St, Ty, E, Se>) => any;
-}): ServiceSpec {
+  routes?: Record<string, RouteDef<C<S, St, Ty, E, Se, L>>>;
+  setup?: (ctx: C<S, St, Ty, E, Se, L>) => any;
+  stop?: (ctx: C<S, St, Ty, E, Se, L>) => any;
+}): ServiceSpec & { readonly __ctx?: C<S, St, Ty, E, Se, L> } {
   return spec as ServiceSpec;
 }
 
@@ -392,7 +678,54 @@ export type HostIO = {
   http: HttpClient;
   secret(name: string): string | undefined;
   env(name: string): string | undefined;
+  /** UDP and WebSocket (ctx.udp, ctx.ws). */
+  transports: Transports;
 };
+
+/** Files a service hands out by URL (ctx.blob): kept in memory for a while, served at /_blob/<key>. */
+export class Blobs {
+  private items = new Map<string, { data: Uint8Array; type: string; until: number }>();
+  /** At most this many bytes in all: the oldest go first. */
+  maxBytes = 64 * 1024 * 1024;
+  put(data: any, opts: { type?: string; ttlMs?: number } = {}): string {
+    const bytes =
+      typeof data === "string"
+        ? new TextEncoder().encode(data)
+        : data instanceof Uint8Array
+          ? data
+          : new Uint8Array(data);
+    const key = crypto.randomUUID().replace(/-/g, "");
+    this.sweep();
+    this.items.set(key, {
+      data: bytes,
+      type:
+        opts.type ||
+        (typeof data === "string" ? "text/plain; charset=utf-8" : "application/octet-stream"),
+      until: Date.now() + (opts.ttlMs ?? 3600 * 1000),
+    });
+    let total = 0;
+    for (const v of this.items.values()) total += v.data.byteLength;
+    for (const k of this.items.keys()) {
+      if (total <= this.maxBytes || k === key) break;
+      total -= this.items.get(k)!.data.byteLength;
+      this.items.delete(k);
+    }
+    return key;
+  }
+  get(key: string) {
+    const b = this.items.get(key);
+    if (!b) return null;
+    if (b.until < Date.now()) {
+      this.items.delete(key);
+      return null;
+    }
+    return b;
+  }
+  private sweep() {
+    const now = Date.now();
+    for (const [k, v] of this.items) if (v.until < now) this.items.delete(k);
+  }
+}
 
 const log = logger("host");
 
@@ -440,6 +773,12 @@ export class Host {
   /** First values for settings nobody has set yet (SETTINGS_FILE, tests): per service id. Once
    * written to the service's $store they are the app's, and changed there. */
   presets: Record<string, Record<string, any>> = {};
+  /** Files handed out by URL (ctx.blob). */
+  blobs = new Blobs();
+  /** The runtime's HTTP server: as this machine reaches it (local) and from outside (public). */
+  urls: { local: string | null; public: string | null } = { local: null, public: null };
+  /** The house's facts (the `home` service's state): settings with `fromHome` follow them. */
+  home: Record<string, any> = {};
   private clockTimer: any;
 
   constructor(
@@ -453,8 +792,20 @@ export class Host {
     this.runtimeId = runtimeId;
     this.dryRun = !!opts.dryRun;
     const env = (name: string) => process.env[name];
-    const base: HostIO = { http: network, secret: (n) => readSecret(n), env, ...(opts.io || {}) };
-    this.io = opts.dryRun ? { ...base, http: dryRun(base.http, (l) => log.info(l)) } : base;
+    const base: HostIO = {
+      http: network,
+      secret: (n) => readSecret(n),
+      env,
+      transports: netTransports,
+      ...(opts.io || {}),
+    };
+    this.io = opts.dryRun
+      ? {
+          ...base,
+          http: dryRun(base.http, (l) => log.info(l)),
+          transports: dryTransports(base.transports, (l) => log.info(l)),
+        }
+      : base;
     // every service's description, from any runtime (ids of one or two levels)
     for (const f of [`${root}/+/$meta`, `${root}/+/+/$meta`]) {
       bus.subscribe(f, (m) => {
@@ -464,6 +815,13 @@ export class Host {
         this.scheduleTypes();
       });
     }
+    // the house's facts: settings that follow them (fromHome) change with them
+    bus.subscribe(`${root}/home/state`, (m) => {
+      const next = m.payload && typeof m.payload === "object" ? m.payload : {};
+      if (JSON.stringify(next) === JSON.stringify(this.home)) return;
+      this.home = next;
+      for (const i of this.instances.values()) void i.homeChanged();
+    });
     bus.subscribe(`${root}/$runtime/+/status`, (m) =>
       this.runtimes.set(m.topic.split("/")[2], m.text),
     );
@@ -615,7 +973,7 @@ export class Host {
       if (i)
         return {
           instance: i,
-          key: Object.keys(i.spec.routes || {}).find((r) => normRoute(r) === k)!,
+          key: i.routeKeys().find((r) => normRoute(r) === k)!,
         };
     }
     return null;

@@ -6,7 +6,7 @@
 // types ctx.call / ctx.state$ / ctx.event$ in the editor.
 
 export type TypeSpec = {
-  type: "string" | "number" | "boolean" | "enum" | "object" | "array" | "any";
+  type: "string" | "number" | "boolean" | "enum" | "object" | "array" | "union" | "any";
   values?: readonly (string | number | boolean)[]; // enum
   min?: number;
   max?: number;
@@ -17,6 +17,15 @@ export type TypeSpec = {
   nullable?: boolean;
   props?: Record<string, TypeSpec>; // object with known fields
   of?: TypeSpec; // array items, or the values of an object used as a map
+  /** union: the value matches one of these ({ type: "union", variants: [{ type: "string" }, { type: "number" }] }). */
+  variants?: readonly TypeSpec[];
+  /** string: a known format, checked and normalised: "time" (HH:MM, 9:05 becomes 09:05), "url"
+   * (http or https; a trailing slash is dropped), "datetime" (ISO 8601). */
+  format?: "time" | "url" | "datetime";
+  /** string: a regular expression the whole value must match. */
+  pattern?: string;
+  /** A command's argument: its value when the caller leaves it out. */
+  default?: any;
 };
 export type Schema = Record<string, TypeSpec>;
 
@@ -49,14 +58,69 @@ export function validate(schema: Schema = {}, args: any, path = ""): string | nu
   return null;
 }
 
+const TIME = /^([01]?\d|2[0-3]):([0-5]\d)$/;
+const DATETIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)?$/;
+function checkString(s: TypeSpec, v: string, name: string): string | null {
+  if (s.format === "time" && !TIME.test(v)) return `${name} must be a time, HH:MM (got ${v})`;
+  if (s.format === "datetime" && (!DATETIME.test(v) || Number.isNaN(Date.parse(v))))
+    return `${name} must be a date and time (ISO 8601)`;
+  if (s.format === "url" && v !== "") {
+    let ok = false;
+    try {
+      ok = /^https?:$/.test(new URL(v).protocol);
+    } catch {}
+    if (!ok) return `${name} must be an http(s) URL (got ${v})`;
+  }
+  if (s.pattern !== undefined && !new RegExp(`^(?:${s.pattern})$`).test(v))
+    return `${name} must match ${s.pattern}`;
+  return null;
+}
+
+/** A value as its format writes it: "9:05" → "09:05", "http://x:1984/" → "http://x:1984". Values
+ * that do not match their format are returned as they are (check() refuses them). */
+export function normalise(s: TypeSpec | undefined, v: any): any {
+  if (!s || v === null || v === undefined) return v;
+  if (s.type === "string" && typeof v === "string") {
+    if (s.format === "time") {
+      const m = TIME.exec(v.trim());
+      return m ? `${m[1].padStart(2, "0")}:${m[2]}` : v;
+    }
+    if (s.format === "url") return v.trim().replace(/\/+$/, "");
+    return v;
+  }
+  if (s.type === "array" && s.of && Array.isArray(v)) return v.map((x) => normalise(s.of, x));
+  if (s.type === "object" && v && typeof v === "object" && !Array.isArray(v)) {
+    if (s.props)
+      return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, normalise(s.props![k], x)]));
+    if (s.of) return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, normalise(s.of, x)]));
+  }
+  return v;
+}
+
+/** A command's arguments with the defaults of those left out, normalised (see normalise). */
+export function withDefaults(schema: Schema = {}, args: any): any {
+  const out: Record<string, any> = { ...(args || {}) };
+  for (const [k, s] of Object.entries(schema)) {
+    if (k === "*") continue;
+    if (out[k] === undefined && s.default !== undefined) out[k] = structuredClone(s.default);
+    if (out[k] !== undefined) out[k] = normalise(s, out[k]);
+  }
+  return out;
+}
+
 /** One value against its spec; null when it is fine, otherwise why not. */
 export function check(s: TypeSpec, v: any, name: string): string | null {
   if (v === null) return s.nullable || s.type === "any" ? null : `${name} cannot be null`;
   switch (s.type) {
     case "any":
       return null;
+    case "union": {
+      const variants = s.variants || [];
+      if (!variants.length || variants.some((x) => check(x, v, name) === null)) return null;
+      return `${name} must be ${variants.map((x) => (x.type === "enum" ? `one of ${x.values?.join(", ")}` : `a ${x.type}`)).join(" or ")}`;
+    }
     case "string":
-      return typeof v === "string" ? null : `${name} must be a string`;
+      return typeof v === "string" ? checkString(s, v, name) : `${name} must be a string`;
     case "boolean":
       return typeof v === "boolean" ? null : `${name} must be a boolean`;
     case "number":
@@ -94,6 +158,8 @@ export function check(s: TypeSpec, v: any, name: string): string | null {
           const e = check(s.of, v[k], `${name}.${k}`);
           if (e) return e;
         }
+      return null;
+    default:
       return null;
   }
 }
@@ -195,6 +261,9 @@ export function tsType(s: TypeSpec | undefined, pad = ""): string {
       break;
     case "enum":
       t = s.values?.length ? s.values.map((v) => JSON.stringify(v)).join(" | ") : "string";
+      break;
+    case "union":
+      t = s.variants?.length ? s.variants.map((v) => tsType(v, pad)).join(" | ") : "any";
       break;
     case "array":
       t = s.of ? `Array<${tsType(s.of, pad)}>` : "any[]";

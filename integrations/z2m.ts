@@ -86,6 +86,8 @@ function deviceSpec(d: any): ServiceSpec {
       available: { type: "boolean", nullable: true, doc: "online in Zigbee2MQTT" },
     },
     openState: true,
+    // a device that reports the same values again (an answer to `get`) is still alive: say it
+    alwaysPublish: true,
     commands: {
       ...(Object.keys(args).length
         ? {

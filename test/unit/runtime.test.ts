@@ -849,7 +849,11 @@ test("stopping cancels the service's HTTP requests in flight; afterwards its HTT
     ctxOld.http.request("http://slow.example/y"),
     /h stopped: HTTP http:\/\/slow\.example\/y not done/,
   );
-  await assert.rejects(ctxOld.call("other", "x"), /h stopped: other\.x not done/);
+  await assert.rejects(ctxOld.call("other", "x"), (e: any) => {
+    assert.equal(e.code, "stopped");
+    assert.equal(e.message, "other.x: h stopped: call not done");
+    return true;
+  });
 });
 
 test("ctx.onStop: cleanups run (last first) and are awaited before the restarted instance starts", async () => {
@@ -1040,4 +1044,948 @@ test("a broker with a login: the user from BROKER_USERNAME, the password a secre
   });
   assert.equal(redact("mqtt://house:s3cret@broker:1883"), "mqtt://house:***@broker:1883");
   assert.equal(redact("mqtt://broker:1883"), "mqtt://broker:1883");
+});
+
+// ------------------------------------------------------------------ faults found in use
+test("a setup that subscribes and then throws runs no handler and publishes nothing", async () => {
+  const t = await harness();
+  const ran: string[] = [];
+  await assert.rejects(
+    t.start(
+      defineService({
+        id: "half",
+        state: { n: 0 },
+        setup(ctx) {
+          ctx.on("mqtt:x/in", () => {
+            ran.push("handler");
+            ctx.setState({ n: 1 });
+          });
+          ctx.setState({ n: 2 });
+          throw new Error("half saved");
+        },
+      }),
+    ),
+    /half saved/,
+  );
+  await t.publish("x/in", { a: 1 });
+  assert.deepEqual(ran, []);
+  assert.equal(
+    t.messages("home/half/state").filter((m) => m.payload?.n).length,
+    0,
+    "what the failed setup wrote is not published",
+  );
+});
+
+test("ctx.every skips a tick while the previous one is queued or running", async () => {
+  const t = await harness();
+  let ticks = 0;
+  await t.start(
+    defineService({
+      id: "poll",
+      setup(ctx) {
+        ctx.every(200, async () => {
+          ticks++;
+          await new Promise((r) => setTimeout(r, 1000)); // a slow tick
+        });
+      },
+    }),
+  );
+  await t.advance("5s");
+  assert.ok(ticks >= 4 && ticks <= 5, `${ticks} ticks in 5 s, one at a time`);
+  const queued = t.instance("poll").health.turns;
+  assert.ok(queued <= 6, `${queued} turns: no backlog`);
+});
+
+test("an equal setState publishes nothing; a store changed in place is saved at the end of the turn", async () => {
+  const t = await harness();
+  await t.start(
+    defineService({
+      id: "eq",
+      state: { on: false },
+      store: { seen: [] as string[] },
+      commands: {
+        same: { doc: "", run: (ctx) => ctx.setState({ on: ctx.state.on }) },
+        flip: { doc: "", run: (ctx) => ctx.setState({ on: !ctx.state.on }) },
+        note: {
+          doc: "",
+          args: { x: { type: "string", required: true } },
+          run: (ctx, { x }) => {
+            ctx.store.seen.push(x); // in place, no setStore
+          },
+        },
+      },
+    }),
+  );
+  const states = () => t.messages("home/eq/state").length;
+  const before = states();
+  await t.call("eq", "same");
+  await t.call("eq", "same");
+  assert.equal(states(), before, "nothing changed: nothing sent");
+  await t.call("eq", "flip");
+  assert.equal(states(), before + 1);
+  await t.call("eq", "note", { x: "a" });
+  assert.deepEqual(t.retained("home/eq/$store").seen, ["a"]);
+});
+
+test("alwaysPublish: a device that reports the same values again is still heard", async () => {
+  const t = await harness();
+  const d = await t.device("lamp", { state: "OFF" });
+  const n = () => t.messages("home/device/lamp/state").length;
+  const before = n();
+  await t.call("device/lamp", "get");
+  assert.equal(n(), before + 1, "the same state again, published");
+  d.silent();
+  await t.call("device/lamp", "get");
+  assert.equal(n(), before + 1, "a silent device reports nothing");
+});
+
+test("a dry run answers a blocked request with dryRun: true; a request marked read is sent", async () => {
+  const t = await harness({ dryRun: true });
+  t.http.on("POST", "api.example.com/search", { hits: 3 });
+  let out: any = {};
+  await t.start(
+    defineService({
+      id: "dry",
+      commands: {
+        go: {
+          doc: "",
+          async run(ctx) {
+            const write = await ctx.http.request("https://api.example.com/write", {
+              json: { a: 1 },
+            });
+            const read = await ctx.http.request("https://api.example.com/search", {
+              json: { q: "x" },
+              read: true,
+            });
+            out = { write, read: read.body, dry: ctx.dryRun };
+          },
+        },
+      },
+    }),
+  );
+  await t.call("dry", "go");
+  assert.equal(out.write.status, 200);
+  assert.equal(out.write.dryRun, true);
+  assert.deepEqual(out.read, { hits: 3 });
+  assert.equal(out.dry, true);
+  assert.equal(t.http.to("/write").length, 0, "never sent");
+});
+
+test("the fake HTTP client is the real one: as buffer/text/json/stream, timeoutMs, a sequence, remove", async () => {
+  const t = await harness();
+  t.http.on("GET", "x.test/json", { a: 1 });
+  t.http.on("GET", "x.test/slow", () => new Promise(() => {}));
+  t.http.sequence("GET", "x.test/seq", [new Error("down"), { n: 2 }]);
+  t.http.on("GET", "x.test/bad", { status: 502, body: "Bad Gateway" });
+  const r: any = {};
+  await t.start(
+    defineService({
+      id: "h",
+      commands: {
+        go: {
+          doc: "",
+          async run(ctx) {
+            r.buf = (await ctx.http.request("http://x.test/json", { as: "buffer" })).body;
+            r.text = (await ctx.http.request("http://x.test/json", { as: "text" })).body;
+            const s = (await ctx.http.request("http://x.test/json", { as: "stream" })).body as any;
+            r.chunks = [];
+            for await (const c of s) r.chunks.push(String(c));
+            r.slow = await ctx.http
+              .request("http://x.test/slow", { timeoutMs: 2000 })
+              .catch((e) => e.message);
+            r.seq1 = await ctx.http.request("http://x.test/seq").catch((e) => e.message);
+            r.seq2 = (await ctx.http.request("http://x.test/seq")).body;
+            r.bad = await ctx.http
+              .request("http://x.test/bad", { as: "json" })
+              .catch((e) => e.message);
+          },
+        },
+      },
+    }),
+  );
+  await t.call("h", "go");
+  assert.ok(Buffer.isBuffer(r.buf));
+  assert.equal(String(r.buf), '{"a":1}');
+  assert.equal(r.text, '{"a":1}');
+  assert.deepEqual(r.chunks, ['{"a":1}']);
+  assert.match(r.slow, /no answer from http:\/\/x\.test\/slow in 2 s/);
+  assert.equal(r.seq1, "down");
+  assert.deepEqual(r.seq2, { n: 2 });
+  assert.equal(r.bad, "HTTP 502", "the status, not a parse error");
+  t.http.remove("GET", "x.test/json");
+  await assert.rejects(t.host.io.http.request("http://x.test/json"), /no fake HTTP answer/);
+});
+
+test("ctx.get leaves its trace in $wiring", async () => {
+  const t = await harness();
+  await t.fake({ id: "sun", state: { dark: true } });
+  await t.start(
+    defineService({
+      id: "reader",
+      commands: { look: { doc: "", run: (ctx) => ctx.get("sun" as any) } },
+    }),
+  );
+  assert.deepEqual(await t.call("reader", "look"), { dark: true });
+  await t.advance("2s");
+  assert.ok(t.retained("home/reader/$wiring").in.includes("sun/state"));
+});
+
+// ------------------------------------------------------------------ change a running house safely
+test("settings: time, url and pattern are checked and normalised; validateSettings rules across fields", async () => {
+  const t = await harness();
+  await t.start(
+    defineService({
+      id: "s",
+      settings: {
+        from: { type: "string", format: "time", default: "22:00", doc: "" },
+        to: { type: "string", format: "time", default: "07:00", doc: "" },
+        server: { type: "string", format: "url", default: "http://media.local:8096", doc: "" },
+        code: { type: "string", pattern: "[A-Z]{3}", default: "ABC", doc: "" },
+      },
+      validateSettings: (s) => (s.from === s.to ? "from and to cannot be the same" : true),
+    }),
+  );
+  const r = await t.settings("s", { from: "9:05", server: "http://media.local:8096/" });
+  assert.equal(r.from, "09:05");
+  assert.equal(r.server, "http://media.local:8096");
+  await assert.rejects(t.call("s", "settings", { from: "99:99" }), /from must be a time/);
+  await assert.rejects(t.call("s", "settings", { code: "abc" }), /code must match/);
+  await assert.rejects(t.call("s", "settings", { from: "07:00" }), /cannot be the same/);
+  assert.equal(t.instance("s").settings.from, "09:05", "a refused change changes nothing");
+});
+
+test("settings: a live setting changes ctx.settings without a restart", async () => {
+  const t = await harness();
+  let setups = 0;
+  await t.start(
+    defineService({
+      id: "tune",
+      settings: {
+        minutes: { type: "number", default: 5, live: true, doc: "" },
+        host: { type: "string", default: "a.local", doc: "" },
+      },
+      commands: { read: { doc: "", run: (ctx) => ctx.settings.minutes } },
+      setup() {
+        setups++;
+      },
+    }),
+  );
+  await t.settings("tune", { minutes: 7 });
+  assert.equal(await t.call("tune", "read"), 7);
+  assert.equal(setups, 1, "not restarted");
+  await t.settings("tune", { host: "b.local" });
+  assert.equal(setups, 2, "a setting that is not live restarts it");
+});
+
+test("settings: fromHome follows the house's facts until someone sets it", async () => {
+  const t = await harness({ home: { quiet: { from: "23:00" } } });
+  await t.start(
+    defineService({
+      id: "q",
+      settings: {
+        quietFrom: {
+          type: "string",
+          format: "time",
+          fromHome: "quiet.from",
+          default: "22:00",
+          doc: "",
+        },
+      },
+      commands: { read: { doc: "", run: (ctx) => ctx.settings.quietFrom } },
+    }),
+  );
+  assert.equal(await t.call("q", "read"), "23:00");
+  await t.setState("home", { quiet: { from: "23:30" } });
+  await t.advance("1s");
+  assert.equal(await t.call("q", "read"), "23:30", "the house changed: it follows");
+  await t.settings("q", { quietFrom: "21:00" });
+  await t.setState("home", { quiet: { from: "20:00" } });
+  await t.advance("1s");
+  assert.equal(await t.call("q", "read"), "21:00", "set here: its own");
+});
+
+test("each service's log lines are on home/<id>/$log, for any client", async () => {
+  const t = await harness();
+  await t.start(
+    defineService({
+      id: "talk",
+      setup(ctx) {
+        ctx.warn("something to see");
+      },
+    }),
+  );
+  const lines = t.messages("home/talk/$log").map((m) => m.payload);
+  assert.ok(lines.some((l) => l.level === "warn" && l.text.includes("something to see")));
+  assert.equal(t.messages("home/talk/$log")[0].retain, false);
+});
+
+test("volatile state: reset when the service stops and when it starts after a crash", async () => {
+  const t = await harness();
+  const svc = defineService({
+    id: "lnk",
+    state: { connected: false, count: 0 },
+    volatile: { connected: false },
+    commands: { up: { doc: "", run: (ctx) => ctx.setState({ connected: true, count: 1 }) } },
+  });
+  await t.start(svc);
+  await t.call("lnk", "up");
+  assert.equal(t.retained("home/lnk/state").connected, true);
+  await t.restart(); // kill -9: the retained state says connected
+  assert.equal(t.state("lnk").connected, false, "not connected until it is");
+  assert.equal(t.state("lnk").count, 1, "the rest is kept");
+  await t.call("lnk", "up");
+  await t.stop("lnk");
+  assert.equal(t.retained("home/lnk/state").connected, false, "a clean stop says so");
+});
+
+// ------------------------------------------------------------------ the service kit
+test("local: memory per instance, fresh after a restart", async () => {
+  const t = await harness();
+  await t.start(
+    defineService({
+      id: "mem",
+      local: () => ({ hits: 0 }),
+      commands: { hit: { doc: "", run: (ctx) => ++ctx.local.hits } },
+    }),
+  );
+  await t.call("mem", "hit");
+  assert.equal(await t.call("mem", "hit"), 2);
+  await t.restart();
+  assert.equal(await t.call("mem", "hit"), 1);
+});
+
+test("background, sleep and signal: work outside the turn comes back in it; a stop ends it", async () => {
+  const t = await harness();
+  const log: string[] = [];
+  await t.start(
+    defineService({
+      id: "bg",
+      state: { result: null as any },
+      commands: {
+        start: {
+          doc: "",
+          run(ctx) {
+            ctx.background(
+              async () => {
+                await ctx.sleep(5000);
+                return 42;
+              },
+              (o) => {
+                log.push(`then ${o.ok}`);
+                if (o.ok) ctx.setState({ result: o.value });
+              },
+            );
+            log.push("turn over");
+          },
+        },
+        wait: {
+          doc: "",
+          async run(ctx) {
+            const ok = await ctx.sleep(60000);
+            log.push(`slept ${ok} ${ctx.signal.aborted}`);
+          },
+          concurrent: true,
+        },
+      },
+    }),
+  );
+  await t.call("bg", "start");
+  assert.deepEqual(log, ["turn over"]);
+  await t.advance("5s");
+  assert.equal(t.state("bg").result, 42);
+  void t.callRaw("bg", "wait").catch(() => {});
+  await t.advance("1s");
+  await t.stop("bg");
+  assert.ok(log.includes("slept false true"), log.join("; "));
+});
+
+test("ctx.loop: one round at a time, work outside the turn, backoff on failure, now() on demand, ends with the service", async () => {
+  const t = await harness();
+  let rounds = 0,
+    fail = false;
+  const at: number[] = [];
+  let loop: any;
+  await t.start(
+    defineService({
+      id: "lp",
+      state: { last: 0 },
+      watchdogs: { poll: { doc: "", staleMs: 60000 } },
+      commands: { refresh: { doc: "", run: () => loop.now() } },
+      setup(ctx) {
+        loop = ctx.loop("poll", {
+          every: 10000,
+          backoff: { min: 1000, max: 8000 },
+          beat: "poll",
+          async work() {
+            rounds++;
+            at.push(Date.now());
+            await new Promise((r) => setTimeout(r, 500));
+            if (fail) throw new Error("device away");
+            return rounds;
+          },
+          run: (n) => ctx.setState({ last: n }),
+        });
+      },
+    }),
+  );
+  await t.advance("1s");
+  assert.equal(t.state("lp").last, 1);
+  await t.advance("10s");
+  assert.equal(t.state("lp").last, 2);
+  fail = true;
+  const from = at.length;
+  await t.advance("30s");
+  const gaps = at
+    .slice(from)
+    .map((x, i, a) => (i ? x - a[i - 1] : 0))
+    .slice(1);
+  assert.ok(gaps[0] < gaps[gaps.length - 1], `backs off: ${gaps.join(", ")}`);
+  assert.equal(loop.error, "device away");
+  assert.equal(t.logs.filter((l) => l.includes("loop poll: device away")).length, 1, "said once");
+  fail = false;
+  await t.advance("10s");
+  assert.equal(loop.failures, 0);
+  const n = rounds;
+  await t.call("lp", "refresh");
+  await t.advance("1s");
+  assert.equal(rounds, n + 1, "now() runs a round at once");
+  await t.stop("lp");
+  const m = rounds;
+  await t.advance("1m");
+  assert.equal(rounds, m, "ends with the service");
+});
+
+test("call errors carry a code; the reason without the service.command prefix", async () => {
+  const t = await harness();
+  await t.fake({
+    id: "dev",
+    commands: {
+      boom: () => {
+        throw new Error("no way");
+      },
+    },
+  });
+  const seen: any[] = [];
+  await t.start(
+    defineService({
+      id: "caller",
+      commands: {
+        go: {
+          doc: "",
+          async run(ctx) {
+            for (const [s, c, a] of [
+              ["dev", "boom", {}],
+              ["dev", "nope", {}],
+              ["ghost", "x", {}],
+            ] as const)
+              await ctx
+                .call(s as any, c as any, a)
+                .catch((e: any) => seen.push([e.code, e.reason]));
+          },
+        },
+      },
+    }),
+  );
+  t.host.callTimeoutMs = 500;
+  await t.call("caller", "go");
+  assert.deepEqual(seen[0], ["failed", "no way"]);
+  assert.equal(seen[1][0], "unknown");
+  assert.equal(seen[2][0], "not_running");
+});
+
+test("watch changesOnly skips the replayed value; latest reads without a turn; until waits for a state", async () => {
+  const t = await harness();
+  const lamp = await t.fake({ id: "lamp", state: { on: false } });
+  const changes: boolean[] = [];
+  let waited: any = null;
+  await t.start(
+    defineService({
+      id: "w",
+      commands: {
+        peek: { doc: "", run: (ctx) => ctx.latest("lamp" as any)?.on },
+        wait: {
+          doc: "",
+          concurrent: true,
+          async run(ctx) {
+            waited = await ctx
+              .until("lamp" as any, (s: any) => s.on === true, 5000)
+              .catch((e: any) => e.code);
+          },
+        },
+      },
+      setup(ctx) {
+        ctx.watch("lamp" as any, (s: any) => changes.push(s.on), { changesOnly: true });
+      },
+    }),
+  );
+  assert.deepEqual(changes, [], "the replayed value is not a change");
+  assert.equal(await t.call("w", "peek"), false);
+  void t.callRaw("w", "wait");
+  await t.advance("1s");
+  await lamp.set({ on: true });
+  assert.deepEqual(changes, [true]);
+  assert.equal(await t.call("w", "peek"), true);
+  assert.deepEqual(waited, { on: true });
+  await lamp.set({ on: false });
+  void t.callRaw("w", "wait");
+  await t.advance("6s");
+  assert.equal(waited, "timeout");
+});
+
+test("calls on someone's behalf: by and via reach the command's meta", async () => {
+  const t = await harness();
+  let meta: any = null;
+  await t.start(
+    defineService({
+      id: "target",
+      commands: { act: { doc: "", run: (_c, _a, m) => (meta = m) } },
+    }),
+    defineService({
+      id: "asker",
+      commands: {
+        go: {
+          doc: "",
+          run: (ctx) => ctx.call("target" as any, "act", {}, { by: "ana", via: "voice" }),
+        },
+      },
+    }),
+  );
+  await t.call("asker", "go");
+  assert.equal(meta.by, "ana");
+  assert.equal(meta.via, "voice");
+  assert.equal(meta.from, "asker");
+});
+
+test("arguments with a default are given to run(); a union argument takes either shape", async () => {
+  const t = await harness();
+  await t.start(
+    defineService({
+      id: "args",
+      commands: {
+        dim: {
+          doc: "",
+          args: {
+            level: { type: "number", default: 50 },
+            target: {
+              type: "union",
+              variants: [{ type: "string" }, { type: "array", of: { type: "string" } }],
+            },
+          },
+          run: (_ctx, a) => a,
+        },
+      },
+    }),
+  );
+  assert.deepEqual(await t.call("args", "dim", {}), { level: 50 });
+  assert.deepEqual(await t.call("args", "dim", { target: ["a", "b"] }), {
+    level: 50,
+    target: ["a", "b"],
+  });
+  await assert.rejects(t.call("args", "dim", { target: 3 }), /target/);
+});
+
+test("timers by key: one durable timer per key; storeVersion migrates an older store once", async () => {
+  const t = await harness({ store: { coll: { visits: ["a", "b"], $timers: {} } } });
+  const fired: string[] = [];
+  await t.start(
+    defineService({
+      id: "coll",
+      store: { visits: {} as Record<string, number> },
+      storeVersion: 1,
+      migrate: (old: any, from: number) =>
+        from === 0 ? { visits: Object.fromEntries(old.visits.map((v: string) => [v, 1])) } : old,
+      timers: { forget: (_ctx, _data, key) => fired.push(String(key)) },
+      commands: {
+        arm: {
+          doc: "",
+          args: { who: { type: "string", required: true }, s: { type: "number", required: true } },
+          run: (ctx, { who, s }) => {
+            ctx.timer("forget", who).in(s * 1000);
+          },
+        },
+      },
+    }),
+  );
+  assert.deepEqual(t.store("coll").visits, { a: 1, b: 1 });
+  assert.equal(t.store("coll").$version, 1);
+  await t.call("coll", "arm", { who: "a", s: 10 });
+  await t.call("coll", "arm", { who: "b", s: 20 });
+  await t.call("coll", "arm", { who: "a", s: 30 }); // moves a's
+  await t.restart();
+  await t.advance("25s");
+  assert.deepEqual(fired, ["b"]);
+  await t.advance("10s");
+  assert.deepEqual(fired, ["b", "a"]);
+  assert.deepEqual(t.store("coll").visits, { a: 1, b: 1 }, "migrated once, not again");
+});
+
+test("ctx.blob hands out a file by URL on the runtime's server", async () => {
+  const t = await harness({ env: { PUBLIC_URL: "https://home.example.org/" } });
+  let urls: any = {};
+  await t.start(
+    defineService({
+      id: "b",
+      commands: {
+        make: {
+          doc: "",
+          run(ctx) {
+            urls = {
+              local: ctx.blob(Buffer.from("JPEG"), { type: "image/jpeg", name: "x.jpg" }),
+              pub: ctx.blob("hi", { public: true }),
+              page: ctx.url("/hooks/x", { public: true }),
+            };
+          },
+        },
+      },
+    }),
+  );
+  await t.call("b", "make");
+  assert.match(urls.local, /^http:\/\/127\.0\.0\.1:8780\/_blob\/[0-9a-f]+\/x\.jpg$/);
+  assert.match(urls.pub, /^https:\/\/home\.example\.org\/_blob\//);
+  assert.equal(urls.page, "https://home.example.org/hooks/x");
+  const { blob } = await import("../../runtime/server.ts");
+  const got = blob(t.host, new URL(urls.local).pathname);
+  assert.equal(got.status, 200);
+  assert.equal(String(got.body), "JPEG");
+  assert.equal(got.headers["content-type"], "image/jpeg");
+  await t.advance("2h");
+  assert.equal(blob(t.host, new URL(urls.local).pathname).status, 404, "expired");
+});
+
+test("routes: a schema answers 400; a command offered as a route; maxBytes", async () => {
+  const t = await harness();
+  await t.start(
+    defineService({
+      id: "web",
+      routes: {
+        "POST /hooks/build": {
+          body: { image: { type: "string", required: true } },
+          maxBytes: 1000,
+          run: (_ctx, req) => ({ status: 202, body: { got: req.body.image } }),
+        },
+      },
+      commands: {
+        ring: {
+          doc: "",
+          route: "POST /hooks/ring",
+          args: { times: { type: "number", default: 1 } },
+          run: (_ctx, a) => ({ rang: a.times }),
+        },
+      },
+    }),
+  );
+  assert.equal((await t.request("POST", "/hooks/build", { image: "x" })).status, 202);
+  const bad = await t.request("POST", "/hooks/build", { image: 3 });
+  assert.equal(bad.status, 400);
+  assert.match(bad.body.error, /image/);
+  assert.deepEqual((await t.request("POST", "/hooks/ring", { times: 2 })).body, { rang: 2 });
+  assert.equal((await t.request("POST", "/hooks/ring", { times: "x" })).status, 400);
+  assert.equal(t.instance("web").maxBytes("POST /hooks/build"), 1000);
+});
+
+// ------------------------------------------------------------------ links to devices
+test("requires: without its settings or secrets a service is idle, says why, and refuses commands; given them, it starts", async () => {
+  const t = await harness();
+  let setups = 0;
+  await t.start(
+    defineService({
+      id: "tv",
+      settings: { host: { type: "string", doc: "" } },
+      requires: { settings: ["host"], secrets: ["TV_KEY"] },
+      commands: { on: { doc: "", run: () => "on" } },
+      setup() {
+        setups++;
+      },
+    }),
+  );
+  assert.equal(setups, 0);
+  assert.equal(t.state("tv").error, "missing setting host; missing secret TV_KEY");
+  assert.deepEqual(t.meta("tv").secrets, ["TV_KEY"]);
+  const r = await t.callRaw("tv", "on");
+  assert.equal(r.code, "idle");
+  assert.equal(t.logs.filter((l) => l.includes("idle:")).length, 1);
+  t.secrets.TV_KEY = "k";
+  await t.settings("tv", { host: "tv.local" });
+  assert.equal(setups, 1);
+  assert.equal(t.state("tv").error, null);
+  assert.equal(await t.call("tv", "on"), "on");
+});
+
+test("udp and ws from ctx: faked in tests, closed on stop, silent in a dry run", async () => {
+  const t = await harness();
+  t.net.onUdp("192.0.2.5", 54321, (d) => (String(d) === "ping" ? "pong" : null));
+  const heard: string[] = [];
+  await t.start(
+    defineService({
+      id: "net",
+      commands: {
+        go: {
+          doc: "",
+          async run(ctx) {
+            const s = ctx.udp();
+            s.on("message", (d) => heard.push(String(d)));
+            s.send("ping", 54321, "192.0.2.5");
+            const w = ctx.ws("wss://192.0.2.6:3001", { insecure: true });
+            await w.opened();
+            w.on("message", (m) => heard.push(String(m)));
+            w.send(JSON.stringify({ hello: 1 }));
+          },
+        },
+      },
+    }),
+  );
+  await t.call("net", "go");
+  await t.advance("10ms");
+  const ws = t.net.last("192.0.2.6")!;
+  ws.receive({ ok: true });
+  assert.deepEqual(heard, ["pong", '{"ok":true}']);
+  assert.deepEqual(ws.messages, [{ hello: 1 }]);
+  assert.equal(ws.opts?.insecure, true);
+  await t.advance("2s");
+  assert.ok(t.retained("home/net/$wiring").out.includes("udp:192.0.2.5:54321"));
+  await t.stop("net");
+  assert.equal(ws.closed, true);
+  assert.equal(t.net.udps[0].closed, true);
+
+  const d = await harness({ dryRun: true });
+  await d.start(
+    defineService({
+      id: "dry",
+      commands: { go: { doc: "", run: (ctx) => ctx.udp().send("x", 1, "192.0.2.7") } },
+    }),
+  );
+  await d.call("dry", "go");
+  assert.equal(d.net.udps[0].sent.length, 0, "a dry run sends nothing");
+});
+
+test("ctx.link: connects, says an error once, backs off, keeps connected/error in state, closes on stop", async () => {
+  const t = await harness();
+  let up = false,
+    tries = 0;
+  const closed: number[] = [];
+  let drop: ((r?: string) => void) | null = null;
+  await t.start(
+    defineService({
+      id: "dev",
+      state: { connected: false, error: null as string | null },
+      commands: { use: { doc: "", run: (ctx) => (ctx.local as any).link.require().id } },
+      local: () => ({ link: null as any }),
+      setup(ctx) {
+        ctx.local.link = ctx.link("session", {
+          backoff: { min: 1000, max: 4000 },
+          async connect() {
+            tries++;
+            if (!up) throw new Error("refused");
+            return { id: tries };
+          },
+          watch: (_c, d) => {
+            drop = d;
+          },
+          close: (c) => {
+            closed.push(c.id);
+          },
+        });
+      },
+    }),
+  );
+  await t.advance("10s");
+  assert.equal(t.state("dev").connected, false);
+  assert.equal(t.state("dev").error, "refused");
+  assert.equal(t.logs.filter((l) => l.includes("session: refused")).length, 1, "said once");
+  assert.ok(tries >= 3 && tries <= 5, `${tries} tries in 10 s with backoff`);
+  assert.equal((await t.callRaw("dev", "use")).code, "not_connected");
+  up = true;
+  await t.advance("5s");
+  assert.equal(t.state("dev").connected, true);
+  assert.equal(t.state("dev").error, null);
+  const id = await t.call("dev", "use");
+  drop!("closed by the device");
+  await t.advance("10ms");
+  assert.equal(t.state("dev").connected, false);
+  await t.advance("2s");
+  assert.equal(t.state("dev").connected, true, "connected again");
+  assert.ok(closed.includes(id));
+  await t.stop("dev");
+  assert.equal(closed.length, 2, "the last one closed on stop");
+  assert.equal(t.retained("home/dev/state").connected, false);
+});
+
+test("contracts: a service that provides one and lacks what it promises does not start, with the reason", async () => {
+  const t = await harness();
+  await assert.rejects(
+    t.start(defineService({ id: "badlight", provides: ["light"], state: { on: false } })),
+    /provides "light" but has no command set; provides "light" but its state has no state/,
+  );
+  await assert.rejects(
+    t.start(
+      defineService({
+        id: "badnote",
+        provides: ["notifier"],
+        commands: { send: { doc: "", args: { msg: { type: "string" } }, run: () => null } },
+      }),
+    ),
+    /its command send does not take text/,
+  );
+  await t.start(
+    defineService({
+      id: "goodnote",
+      provides: ["notifier"],
+      commands: {
+        send: { doc: "", args: { text: { type: "string", required: true } }, run: () => ({}) },
+      },
+    }),
+  );
+});
+
+// ------------------------------------------------------------------ people
+test("notify: every notifier, concurrently; one failing is a warning, all failing throws; durable retries across restarts", async () => {
+  const t = await harness();
+  const a = await t.notifier("chat-a");
+  const b = await t.notifier("chat-b");
+  const svc = defineService({
+    id: "alarm",
+    commands: {
+      tell: {
+        doc: "",
+        args: { text: { type: "string", required: true }, durable: { type: "boolean" } },
+        run: (ctx, { text, durable }) =>
+          ctx.notify(text, { to: "owner", ...(durable ? { durable: { key: "k" } } : {}) }),
+      },
+    },
+  });
+  await t.start(svc);
+  const r = await t.call("alarm", "tell", { text: "one" });
+  assert.equal(r.sent.length, 2);
+  assert.deepEqual(a.last("send"), { text: "one", chat: "owner" });
+  b.failing();
+  const r2 = await t.call("alarm", "tell", { text: "two" });
+  assert.deepEqual(
+    r2.failed.map((f: any) => f.service),
+    ["chat-b"],
+  );
+  assert.ok(t.logs.some((l) => l.includes("notify: chat-b")));
+  a.failing();
+  await assert.rejects(t.call("alarm", "tell", { text: "three" }), /notify: chat-a/);
+  const r4 = await t.call("alarm", "tell", { text: "four", durable: true });
+  assert.equal(r4.queued, true);
+  a.failing(false);
+  b.failing(false);
+  await t.restart({ downFor: "1s" });
+  const a2 = t.instance("chat-a"),
+    b2 = t.instance("chat-b");
+  assert.ok(a2 && b2);
+  await t.advance("1m");
+  assert.equal(
+    t.store("alarm").$outbox,
+    undefined,
+    "delivered after the restart (the fakes answer again)",
+  );
+});
+
+test("chat commands and buttons declared in the spec: in $meta, run through $chat and $button", async () => {
+  const t = await harness();
+  const chat = await t.notifier();
+  await t.start(
+    defineService({
+      id: "lights",
+      state: { on: false },
+      chat: {
+        commands: {
+          lights: {
+            doc: "Lights on or off",
+            run: (ctx, { args }) => {
+              ctx.setState({ on: args === "on" });
+              return `lights ${args}`;
+            },
+          },
+        },
+        buttons: (ctx, { data }) => {
+          ctx.setState({ on: data === "on" });
+          return data === "on" ? "switched on" : "switched off";
+        },
+      },
+    }),
+  );
+  assert.deepEqual(Object.keys(t.meta("lights").chat.commands), ["lights"]);
+  assert.equal(t.meta("lights").commands.$chat.kind, "internal");
+  assert.equal(await chat.command("/lights on"), "lights on");
+  assert.equal(t.state("lights").on, true);
+  assert.equal(await chat.press("lights:off"), "switched off");
+  assert.equal(t.state("lights").on, false);
+});
+
+test("changes: a changed field is a `changed` event; summary is a line for people on $summary; kind in $meta", async () => {
+  const t = await harness();
+  await t.start(
+    defineService({
+      id: "tvx",
+      state: { power: "off", volume: 10 },
+      changes: ["power"],
+      summary: (s) => `TV ${s.power}, volume ${s.volume}`,
+      commands: {
+        set: {
+          doc: "",
+          kind: "action",
+          confirm: "Switch the TV?",
+          hint: "only when asked",
+          args: { power: { type: "string" }, volume: { type: "number" } },
+          run: (ctx, a) => ctx.setState(a),
+        },
+        status: { doc: "", kind: "query", run: (ctx) => ctx.state },
+      },
+    }),
+  );
+  await t.call("tvx", "set", { volume: 12 });
+  await t.call("tvx", "set", { power: "on" });
+  assert.deepEqual(t.events("tvx", "changed"), [{ field: "power", value: "on", before: "off" }]);
+  assert.equal(t.retained("home/tvx/$summary"), "TV on, volume 12");
+  const m = t.meta("tvx");
+  assert.equal(m.commands.set.kind, "action");
+  assert.equal(m.commands.set.confirm, "Switch the TV?");
+  assert.equal(m.commands.set.hint, "only when asked");
+  assert.equal(m.commands.status.kind, "query");
+  assert.ok(m.events.changed);
+});
+
+// ------------------------------------------------------------------ the harness
+test("harness: swap is undone when the harness closes; recorders keep results and order", async () => {
+  const obj = { f: () => "real" };
+  const t = await harness();
+  t.swap(obj, "f", () => "fake");
+  assert.equal(obj.f(), "fake");
+  const d = await t.fake({ id: "x", commands: { a: () => 1, b: () => 2 } });
+  const mark = d.mark();
+  await t.call("x", "a", { n: 1 });
+  await t.call("x", "b");
+  await t.call("x", "a", { n: 2 });
+  assert.deepEqual(d.of("a"), [{ n: 1 }, { n: 2 }]);
+  assert.deepEqual(d.order(), ["a", "b", "a"]);
+  assert.deepEqual(
+    d.since(mark).map((c) => c.result),
+    [1, 2, 1],
+  );
+  await t.close();
+  assert.equal(obj.f(), "real");
+});
+
+test("harness: t.until lets time run until something holds; t.reload replaces a running service", async () => {
+  const t = await harness();
+  await t.start(
+    defineService({
+      id: "slow",
+      state: { done: false },
+      setup(ctx) {
+        ctx.timer("x").in(3000);
+      },
+      timers: { x: (ctx) => ctx.setState({ done: true }) },
+    }),
+  );
+  await t.until(() => t.state("slow").done, "10s");
+  await assert.rejects(
+    t.until(() => false, "1s"),
+    /not true within 1s/,
+  );
+  await t.reload(defineService({ id: "slow", state: { done: false, v: 2 } }));
+  assert.equal(t.state("slow").v, 2);
+  assert.equal(t.state("slow").done, true, "state carried over");
 });
