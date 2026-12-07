@@ -8,6 +8,7 @@
 //   bun test/run.ts path/to/x.test.ts    that file, wherever it is (a scratch test in .run/)
 //   bun test/run.ts --watch [filters]    again on every save in those directories or test/
 //   node test/run.ts                     same on Node
+//   TEST_DIRS=../house bun test/run.ts   only the tests of those directories (comma-separated)
 // Env: TEST_TRACE=1 prints each test's name before it runs (which one hangs);
 //      TEST_TIMELINE=n|all|0 how many messages a failing test shows (30).
 // Exits 1 when a test fails or when nothing matches the filters.
@@ -39,7 +40,10 @@ for (const k of [
   "SERVICES_SKIP",
 ])
   delete process.env[k];
-const dirs = ["runtime", "integrations", "studio", "test/unit", "starter", "services"];
+// TEST_DIRS=a,b: only those directories (npm run check uses it for one services directory)
+const dirs = process.env.TEST_DIRS
+  ? process.env.TEST_DIRS.split(",").map((d) => relative(root, resolve(d.trim())))
+  : ["runtime", "integrations", "studio", "test/unit", "starter", "services"];
 const args = process.argv.slice(2);
 
 if (args.includes("--watch")) {

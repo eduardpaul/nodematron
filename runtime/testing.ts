@@ -21,7 +21,7 @@ import assert from "node:assert/strict";
 import { Bus, type Msg } from "./bus.ts";
 import { CONTRACTS } from "./contracts.ts";
 import { FakeClock, parseDuration, realTimers } from "./fake-clock.ts";
-import { Host, type ServiceSpec } from "./host.ts";
+import { type EventsOf, Host, type ReturnsOf, type ServiceSpec, type StateOf } from "./host.ts";
 import type { HttpClient, HttpRequest, HttpResponse } from "./http.ts";
 import type { Instance } from "./instance.ts";
 import { logConfig } from "./log.ts";
@@ -31,6 +31,13 @@ import { handleRoute } from "./server.ts";
 import type { Transports, UdpFrom, UdpSocket, WsConn, WsOptions } from "./transports.ts";
 
 export { assert };
+
+/** Typed results for t.state, t.call and t.events (from the generated types), when a services
+ * directory asks for them: `declare module "../runtime/testing.ts" { interface HarnessConfig {
+ * typed: true } }` in a .d.ts of its own. Off by default: existing tests keep compiling. */
+// biome-ignore lint/suspicious/noEmptyInterface: an interface, so a services directory can merge into it
+export interface HarnessConfig {}
+type Typed<X> = HarnessConfig extends { typed: true } ? X : any;
 
 // ---------------------------------------------------------------- fake HTTP
 type Responder = (req: HttpRequest & { url: string; method: string }) => any;
@@ -555,7 +562,7 @@ export class Harness {
     return i;
   }
   /** A service's state: the live object when it runs here, else its retained state. */
-  state(id: string): any {
+  state<K extends string>(id: K): Typed<StateOf<K>> {
     return this.host.instances.get(id)?.state ?? this.broker.get(`${this.root}/${id}/state`);
   }
   /** A service's store (as retained when it does not run here). */
@@ -613,12 +620,12 @@ export class Harness {
     await this.settle();
   }
   /** Runs a command like a person or another service would: the value, or throws the error. */
-  async call(
-    id: string,
-    command: string,
+  async call<K extends string, C extends string>(
+    id: K,
+    command: C,
     args: any = {},
     meta: { by?: string; via?: string } = {},
-  ) {
+  ): Promise<Typed<ReturnsOf<K, C>>> {
     const r = await this.callRaw(id, command, args, meta);
     if (!r?.ok) throw new Error(`${id}.${command}: ${r?.error ?? "no answer"}`);
     return r.value;
@@ -766,7 +773,10 @@ export class Harness {
       });
   }
   /** Payloads of a service's events (all, or one event). */
-  events(service: string, event = "+") {
+  events<K extends string, E extends string = "+">(
+    service: K,
+    event: E = "+" as E,
+  ): Typed<E extends keyof EventsOf<K> ? EventsOf<K>[E] : any>[] {
     return this.messages(`${this.root}/${service}/event/${event}`).map((m) => m.payload);
   }
   /** Lines logged so far (when not verbose). */
@@ -1235,3 +1245,10 @@ export async function runTests(
   }
   return { passed, failed, skipped };
 }
+
+/** What t.fake() answers: a recorder of its calls, set() and emit(). */
+export type Fake = Awaited<ReturnType<Harness["fake"]>>;
+/** What t.device() answers. */
+export type Device = Awaited<ReturnType<Harness["device"]>>;
+/** What t.notifier() answers. */
+export type Notifier = Awaited<ReturnType<Harness["notifier"]>>;

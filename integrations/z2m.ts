@@ -2,6 +2,12 @@
 // state mirrored from zigbee2mqtt/<name>, its availability, and a typed "set" command built
 // from what the device exposes (only what it can actually be set to). The state's types come
 // from the exposes too, so other services get them typed.
+//
+// A light's `set` also takes `level` (percent, for brightness), `fade` (seconds, Zigbee2MQTT's
+// transition) and `color: { hex: "#ff8800" }`. With `confirm: true` it answers once the device
+// reports the new values (or with `confirmed: false` after `confirmMs`): no service needs to
+// publish to zigbee2mqtt/<name>/set itself. `refresh` asks the device to report everything it
+// can.
 import { type ArgSpec, defineService, type ServiceSpec } from "../runtime/host.ts";
 import { exposedState } from "../runtime/schema.ts";
 
@@ -68,11 +74,65 @@ function classes(exposes: any[]): string[] {
   return c;
 }
 
+/** The brightness's range, if the device has one (a dimmable light). */
+function brightnessMax(exposes: any[]): number | null {
+  for (const e of exposes || []) {
+    if (e.property === "brightness" && e.type === "numeric") return e.value_max ?? 254;
+    if (e.features) {
+      const m = brightnessMax(e.features);
+      if (m !== null) return m;
+    }
+  }
+  return null;
+}
+
+/** What Zigbee2MQTT is sent for `set`'s arguments: level → brightness, fade → transition. */
+export function toZigbee(a: Record<string, any>, maxBrightness: number | null) {
+  const { level, fade, confirm: _c, confirmMs: _m, ...out } = a;
+  if (level !== undefined && maxBrightness !== null)
+    out.brightness = Math.round((Math.max(0, Math.min(100, level)) * maxBrightness) / 100);
+  if (fade !== undefined && out.transition === undefined) out.transition = fade;
+  if (out.color?.hex && !out.color.hex.startsWith("#"))
+    out.color = { ...out.color, hex: `#${out.color.hex}` };
+  return out;
+}
+
+/** Whether a report shows what was sent (numbers within 2: devices round them; colour and
+ * transition are not compared). */
+export function reportShows(state: any, sent: Record<string, any>) {
+  if (!state || typeof state !== "object") return false;
+  return Object.entries(sent).every(([k, v]) => {
+    if (k === "transition" || k === "color") return true;
+    const s = state[k];
+    if (typeof v === "number" && typeof s === "number") return Math.abs(s - v) <= 2;
+    if (v && typeof v === "object") return true;
+    return s === v;
+  });
+}
+
 function deviceSpec(d: any): ServiceSpec {
   const name = d.friendly_name,
     def = d.definition || {};
   const args = settable(def.exposes);
   const readable = gettable(def.exposes);
+  const maxB = brightnessMax(def.exposes);
+  if (Object.keys(args).length) {
+    if (maxB !== null)
+      args.level = { type: "number", min: 0, max: 100, unit: "%", doc: "brightness in percent" };
+    if (args.transition)
+      args.fade = { type: "number", min: 0, max: 300, unit: "s", doc: "fade time (transition)" };
+    if (args.color?.props)
+      args.color.props.hex = {
+        type: "string",
+        pattern: "#?[0-9a-fA-F]{6}",
+        doc: "a colour as #rrggbb",
+      };
+    args.confirm = {
+      type: "boolean",
+      doc: "answer once the device reports the new values ({ confirmed })",
+    };
+    args.confirmMs = { type: "number", min: 100, max: 30000, doc: "how long to wait (5000)" };
+  }
   return {
     id: `device/${name}`,
     kind: "device",
@@ -92,12 +152,34 @@ function deviceSpec(d: any): ServiceSpec {
       ...(Object.keys(args).length
         ? {
             set: {
-              doc: `Set ${name}: ${Object.keys(args).join(", ")}`,
+              doc: `Set ${name}: ${Object.keys(args)
+                .filter((k) => k !== "confirm" && k !== "confirmMs")
+                .join(", ")}`,
               args,
-              returns: { type: "object", props: { sent: { type: "object" } } },
-              run(ctx: any, a: any) {
-                ctx.mqtt.publish(`zigbee2mqtt/${name}/set`, a);
-                return { sent: a };
+              returns: {
+                type: "object",
+                props: {
+                  sent: { type: "object" },
+                  confirmed: { type: "boolean", required: false },
+                },
+              },
+              kind: "action",
+              // waiting for the report must not hold the turns that apply it
+              concurrent: true,
+              timeoutMs: 35000,
+              async run(ctx: any, a: any) {
+                const sent = toZigbee(a, maxB);
+                ctx.mqtt.publish(`zigbee2mqtt/${name}/set`, sent);
+                if (!a.confirm) return { sent };
+                const shown = Object.fromEntries(
+                  Object.entries(sent).filter(([k]) => k !== "transition"),
+                );
+                try {
+                  await ctx.until(ctx.id, (s: any) => reportShows(s, shown), a.confirmMs ?? 5000);
+                  return { sent, confirmed: true };
+                } catch {
+                  return { sent, confirmed: false };
+                }
               },
             },
           }
@@ -113,9 +195,19 @@ function deviceSpec(d: any): ServiceSpec {
                   doc: "default: all it can report on request",
                 },
               },
+              kind: "query",
               run(ctx: any, a: any) {
                 const f = a.fields?.length ? a.fields : readable;
                 const body = Object.fromEntries(f.map((k: string) => [k, ""]));
+                ctx.mqtt.publish(`zigbee2mqtt/${name}/get`, body);
+                return { sent: body };
+              },
+            },
+            refresh: {
+              doc: `Ask ${name} to report everything it can now (the device contract's refresh)`,
+              kind: "query",
+              run(ctx: any) {
+                const body = Object.fromEntries(readable.map((k: string) => [k, ""]));
                 ctx.mqtt.publish(`zigbee2mqtt/${name}/get`, body);
                 return { sent: body };
               },

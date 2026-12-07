@@ -8,7 +8,6 @@
 
 import { createHash } from "node:crypto";
 import {
-  copyFileSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -69,12 +68,12 @@ type Matching<P> = Typed extends false
 export type StateOf<K> = Entry<K>["state"];
 export type CommandsOf<K> = Entry<K>["commands"];
 export type EventsOf<K> = Entry<K>["events"];
-type ArgsOf<K, C> = C extends keyof CommandsOf<K>
+export type ArgsOf<K, C> = C extends keyof CommandsOf<K>
   ? CommandsOf<K>[C] extends { args: infer A }
     ? A
     : any
   : any;
-type ReturnsOf<K, C> = C extends keyof CommandsOf<K>
+export type ReturnsOf<K, C> = C extends keyof CommandsOf<K>
   ? CommandsOf<K>[C] extends { returns: infer R }
     ? R
     : any
@@ -851,8 +850,6 @@ export class Host {
   dir: string | null = null;
   /** Before a reload (WATCH=check): a file with errors is not loaded. Set by the process. */
   checkBeforeLoad: ((file: string) => Promise<ReloadResult["diagnostics"] | null>) | null = null;
-  /** Content-named copies in use, by original file. */
-  private copies = new Map<string, string>();
   private clockTimer: any;
 
   constructor(
@@ -1080,24 +1077,35 @@ export class Host {
     const ext = file.slice(file.lastIndexOf("."));
     const copy = join(dirname(file), `.${basename(file, ext)}.${tag.replace(".", "_")}${ext}`);
     if (!existsSync(copy) || readFileSync(copy, "utf8") !== text) writeFileSync(copy, text);
+    this.written.add(copy);
     return copy;
   }
+  /** Copies on disk, and imports in flight: the copies go once no import needs them (a module,
+   * once loaded, is kept by its path; a later import writes its copy again). */
+  private written = new Set<string>();
+  private importing = 0;
 
   async loadFile(file: string) {
     const version = String(statSync(file).mtimeMs);
     // A new path each time: Bun's module cache ignores query strings (Node's does not).
     // The copy sits next to the file so its relative imports still resolve; its helpers are
     // imported from content-named copies (see copyOf).
-    const copy = this.copyOf(file);
-    let mod: any;
+    this.importing++;
+    let mod: any,
+      copy = "";
     try {
+      copy = this.copyOf(file);
       mod = await import(pathToFileURL(copy).href);
     } catch (e) {
-      throw importError(e, copy, file);
+      throw copy ? importError(e, copy, file) : e;
     } finally {
-      try {
-        unlinkSync(copy);
-      } catch {}
+      if (--this.importing === 0) {
+        for (const f of this.written)
+          try {
+            unlinkSync(f);
+          } catch {}
+        this.written.clear();
+      }
     }
     const spec: ServiceSpec = mod.default;
     if (!spec?.id)

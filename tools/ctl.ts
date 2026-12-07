@@ -21,6 +21,7 @@ import { pathToFileURL } from "node:url";
 import { Bus, type Msg, matches } from "../runtime/bus.ts";
 import { parseDuration } from "../runtime/fake-clock.ts";
 import { writeTypes } from "../runtime/host.ts";
+import { toolsFromMeta } from "../runtime/tools.ts";
 
 const USAGE = `ctl ls | describe <id> | state <id> [path] | store <id> [path] | timers [id]
     call <id> <cmd> [json | k=v …] | why <id> | why mqtt:<topic>
@@ -421,15 +422,9 @@ export async function ctl(
       show(r?.ok ? r.value : r);
       return r?.ok ? 0 : 1;
     } else if (cmd === "tools") {
-      // LLM tools generated from the same descriptions (Anthropic tool format)
-      const tools = (await metas()).flatMap((m) =>
-        Object.entries<any>(m.commands).map(([k, c]) => ({
-          name: `${m.id.replace(/[^a-zA-Z0-9_-]/g, "_")}__${k}`.slice(0, 64),
-          description: `${m.title}: ${c.doc}`,
-          input_schema: toolSchema(c.args),
-        })),
-      );
-      show(tools);
+      // LLM tools generated from the same descriptions (Anthropic tool format), as an assistant
+      // service gets them (runtime/tools.ts); `ctl tools owner` includes owner-only commands
+      show(toolsFromMeta(await metas(), { owner: a === "owner" }));
     } else if (cmd === "types") {
       const file = a || "services/services.d.ts";
       const metasNow = await metas();
@@ -448,27 +443,6 @@ export async function ctl(
     }
     throw e;
   }
-}
-
-function toolSchema(args: any) {
-  const props: any = {},
-    required: string[] = [];
-  for (const [k, s] of Object.entries<any>(args || {})) {
-    const t =
-      s.type === "enum"
-        ? { type: "string", enum: s.values }
-        : s.type === "number"
-          ? { type: "number", minimum: s.min, maximum: s.max }
-          : s.type === "array"
-            ? { type: "array" }
-            : s.type === "any"
-              ? {}
-              : { type: s.type };
-    if (s.nullable) (t as any).type = [(t as any).type, "null"];
-    props[k] = { ...t, ...(s.doc ? { description: s.doc } : {}) };
-    if (s.required) required.push(k);
-  }
-  return { type: "object", properties: props, ...(required.length ? { required } : {}) };
 }
 
 // ---------------------------------------------------------------- the command line

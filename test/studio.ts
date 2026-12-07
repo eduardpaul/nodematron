@@ -7,20 +7,19 @@
 
 import { type ChildProcess, spawn } from "node:child_process";
 import { cpSync, createWriteStream, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { Bus, type Msg } from "../runtime/bus.ts";
+import { DEV_BROKER, freePort, waitFor as live, safeEnv, sleep } from "../runtime/live.ts";
 import { loadAll } from "../studio/cli.ts";
 import { type Rule, ruleToCode } from "../studio/generate.ts";
 import { reflect } from "../studio/reflect.ts";
 
-const BROKER = "mqtt://127.0.0.1:18830"; // the dev broker (npm run broker), never a real one
+const BROKER = DEV_BROKER; // the dev broker (npm run broker), never a real one
 const ROOT = "studiotest";
 const results: boolean[] = [];
 const check = (name: string, ok: boolean, detail = "") => {
   results.push(ok);
   console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? `  (${detail})` : ""}`);
 };
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const isBun = !!(globalThis as any).Bun;
 
 // ---------------------------------------------------------------- the analyzer on the fixtures
@@ -71,21 +70,14 @@ export default defineService({ id: "device/garden-light", kind: "device", title:
 );
 const SECRETS = ".run/studio-no-secrets";
 mkdirSync(SECRETS, { recursive: true });
-const port = await new Promise<number>((res) => {
-  const s = createServer().listen(0, "127.0.0.1", () => {
-    const p = (s.address() as any).port;
-    s.close(() => res(p));
-  });
-});
+const port = await freePort();
 const log = createWriteStream(".run/studio.log");
 const children = new Set<ChildProcess>();
 process.on("exit", () => {
   for (const c of children) c.kill("SIGKILL");
 });
 for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => process.exit(130));
-const env: Record<string, string> = {};
-for (const [k, v] of Object.entries(process.env))
-  if (v !== undefined && !/TOKEN|SECRET|KEY|PASSWORD|CREDENTIALS/i.test(k)) env[k] = v;
+const env = safeEnv();
 
 const bus = await Bus.connect(BROKER, ROOT, "studio-test");
 // everything under the test root, to clear it before and after (state left by an earlier run)
@@ -119,23 +111,7 @@ rt.stdout!.pipe(log);
 rt.stderr!.pipe(log);
 children.add(rt);
 const waitFor = (filter: string, pred: (m: Msg) => boolean, ms = 8000) =>
-  new Promise<Msg | null>((res) => {
-    let done = false;
-    const off = bus.subscribe(filter, (m) => {
-      if (!done && pred(m)) {
-        done = true;
-        off();
-        res(m);
-      }
-    });
-    setTimeout(() => {
-      if (!done) {
-        done = true;
-        off();
-        res(null);
-      }
-    }, ms);
-  });
+  live(bus, filter, pred, ms);
 const waitFresh = (topic: string, pred: (m: Msg) => boolean, ms = 8000) => {
   let armed = false;
   bus.sync().then(() => {

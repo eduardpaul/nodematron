@@ -27,3 +27,42 @@ test("every paired device becomes device/<name>, its state mirrored, set and get
   await t.publish("zigbee2mqtt/porch-light/availability", { state: "offline" });
   assert.equal(t.state("device/porch-light").available, false);
 });
+
+test("a light's set takes level %, fade and a hex colour; confirm waits for the report; refresh asks for everything", async () => {
+  const t = await harness();
+  await t.publish("zigbee2mqtt/bridge/devices", devices, { retain: true });
+  await t.publish("zigbee2mqtt/porch-light", { state: "OFF", brightness: 200 }, { retain: true });
+  await t.start(z2m);
+  const meta = t.meta("device/porch-light");
+  assert.ok(meta.commands.set.args.level);
+  await t.call("device/porch-light", "set", { state: "ON", level: 50, fade: 2 });
+  assert.deepEqual(t.messages("zigbee2mqtt/porch-light/set").at(-1)!.payload, {
+    state: "ON",
+    brightness: 127,
+    transition: 2,
+  });
+  // a device that answers: confirmed
+  t.mqtt.on("zigbee2mqtt/porch-light/set", (m) => [
+    "zigbee2mqtt/porch-light",
+    { state: m.payload.state, brightness: m.payload.brightness ?? 127 },
+  ]);
+  const ok = await t.call("device/porch-light", "set", { state: "OFF", confirm: true });
+  assert.equal(ok.confirmed, true);
+  assert.equal(t.state("device/porch-light").state, "OFF");
+  const off = t.mqtt.on("zigbee2mqtt/porch-light/set", () => null);
+  off();
+  await t.call("device/porch-light", "refresh");
+  assert.ok("state" in t.messages("zigbee2mqtt/porch-light/get").at(-1)!.payload);
+});
+
+test("a set nobody confirms answers confirmed: false after confirmMs", async () => {
+  const t = await harness();
+  await t.publish("zigbee2mqtt/bridge/devices", devices, { retain: true });
+  await t.start(z2m);
+  const r = await t.call("device/porch-light", "set", {
+    state: "ON",
+    confirm: true,
+    confirmMs: 1000,
+  });
+  assert.equal(r.confirmed, false);
+});

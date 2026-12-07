@@ -1,5 +1,5 @@
 # The framework's checks, as AGENTS.md runs them: format and lint, tests in memory (no broker),
-# types, the image.
+# types, the starter end to end on a throwaway broker, the image.
 name: ci
 on:
   push:
@@ -21,6 +21,18 @@ jobs:
       - run: .tools/bun test/run.ts
       - run: npx tsc -p .
       - run: npx tsc -p starter
+
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: sh tools/setup.sh
+      # the dev broker (npm run broker): anonymous, on 127.0.0.1:18830, thrown away with the runner
+      - run: npm run broker && sleep 2
+      - run: .tools/bun tools/e2e-starter.ts
 
   image:
     runs-on: ubuntu-latest
