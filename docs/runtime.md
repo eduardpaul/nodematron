@@ -74,6 +74,8 @@ Bun by default; the tests also pass on Node 26, which uses more memory. Cold sta
 
 ## Not done yet
 
+The plan, in order, with what each item answers: [roadmap.md](roadmap.md).
+
 - **Broker ACLs.** Commands can declare `access: "owner"`, but the broker does not enforce who may
   publish what.
 - **Honest liveness after `kill -9`.** A clean stop marks services `offline`; after a crash only

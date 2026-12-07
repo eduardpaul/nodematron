@@ -81,6 +81,7 @@ The day-to-day loop (one test, a failure, live runs, `ctl`, debugging): [DEVELOP
 | [docs/model.md](docs/model.md) | Topics, commands, settings, secrets, timers, watchdogs, holds, streams, types |
 | [docs/runtime.md](docs/runtime.md) | What the runtime guarantees, MQTT as the only store, limits |
 | [docs/code-as-model.md](docs/code-as-model.md) | The studio |
+| [docs/roadmap.md](docs/roadmap.md) | What comes next, and what in real use it answers |
 | [AGENTS.md](AGENTS.md) | Rules for writing services and working on the repo (people and coding agents) |
 | [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md) | |
 
@@ -102,6 +103,8 @@ services directory, or install them as npm packages and re-export them in one li
 
 ## Roadmap
 
+In full, with what each item was seen to cost in real use: [docs/roadmap.md](docs/roadmap.md).
+
 **Done**
 - Runtime: services with retained state and store, durable timers, cron schedules, settings,
   secrets, watchdogs, hot reload, dry run, several runtimes on one broker.
@@ -111,19 +114,20 @@ services directory, or install them as npm packages and re-export them in one li
 - Built-ins `sun`, `home`, `trace`, `z2m`; helpers `holds` and `turns`.
 
 **Next**
-- Per-service broker ACLs: today the broker does not enforce who may write what.
-- A tagged release with the image on GHCR.
-- An end-to-end test of the starter on a throwaway broker, in CI.
-- Structured reload results and a log topic per service (the studio reads its own runtime's log today).
-- Integrations as npm packages, installable into a services directory like Node-RED nodes
-  (Telegram, HomeKit, webOS…).
+- Change a running house safely: a changed helper reloads only the services that import it, a file
+  is type-checked before it is reloaded, settings apply without a restart.
+- The service kit: memory per instance, work outside the turn, supervised loops and typed helpers
+  in `ctx`, instead of the same code in every service.
+- Links to devices: required settings and secrets, transports through `ctx`, one lifecycle, a
+  `device` contract.
+- Driving things: orders that are confirmed and retried, ownership, leases, beside `holds`.
+- People: notices with an audience and several targets, chat commands and buttons declared in the
+  spec, contracts written once, `$meta` that tells surfaces and LLM tools what a command is for.
+- The test harness: transports swapped safely, a real dry run, typed results.
+- One `check` command for a services directory; a tagged release with the image on GHCR.
 
 **Later**
-- A history service (state over time).
-- A push-notification notifier.
-- A client app or panel that builds its UI from `$meta`.
-- Contract schemas ("any light"), a durable trace, a docs site.
-
-## License
-
-Apache-2.0: [LICENSE](LICENSE).
+- Integrations as npm packages, installable into a services directory like Node-RED nodes
+  (Telegram, HomeKit, webOS…).
+- Per-service broker ACLs, a durable trace, a history service.
+- A client app or panel that builds its UI from `$meta`; a docs site.
