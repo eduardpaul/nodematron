@@ -964,7 +964,7 @@ test("a clean shutdown stops the services together: as long as the slowest clean
   );
 });
 
-test("hot reload: a service reloads, a helper restarts; packages, types, tests and hidden files do nothing", () => {
+test("hot reload: a service reloads, a helper reloads its users; packages, types, tests, tools and hidden files do nothing", () => {
   const d = "/app/services";
   const cases: [string, string][] = [
     ["hello.ts", "reload"],
@@ -981,6 +981,8 @@ test("hot reload: a service reloads, a helper restarts; packages, types, tests a
     ["hello.test.ts", "ignore"],
     [".hello.ts.1234_5.ts", "ignore"],
     ["lib/.studio-check-ab12-words.ts", "ignore"],
+    ["lib/.words.0123456789ab.ts", "ignore"],
+    ["tools/pair-tv.ts", "ignore"],
     ["notes.md", "ignore"],
     ["../elsewhere.ts", "ignore"],
   ];

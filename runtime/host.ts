@@ -5,6 +5,8 @@
 // as retained messages, so a restart (or another runtime) picks them up: there is no
 // database. Handlers of one service run one at a time (an actor), in the order the messages
 // arrive.
+
+import { createHash } from "node:crypto";
 import {
   copyFileSync,
   existsSync,
@@ -737,20 +739,86 @@ export const isServiceFile = (name: string) =>
   !/\.test\.(ts|js)$/.test(name) &&
   !name.endsWith(".d.ts");
 
-/** What hot reload does when a file under the services directory changes: reload its service, restart
- * the runtime (a helper the services import), or nothing. Nothing for tests, hidden files, generated
- * types (.d.ts), installed packages (node_modules) and the directory's package.json, lockfiles and
- * tsconfig.json: `bun add x` or a types file rewritten by TYPES_OUT must not restart the runtime. */
+/** What hot reload does when a file under the services directory changes: reload its service, reload
+ * the services that import it (a helper), or nothing. Nothing for tests, hidden files, generated
+ * types (.d.ts), installed packages (node_modules), scripts in tools/ and the directory's
+ * package.json, lockfiles and tsconfig.json. */
 export function watchAction(dir: string, file: string): "reload" | "helper" | "ignore" {
   const rel = relative(resolve(dir), resolve(file)).split(sep);
   const base = rel[rel.length - 1];
   if (rel[0] === ".." || rel.some((p) => p.startsWith(".") || p === "node_modules"))
     return "ignore";
+  // scripts run by hand (a pairing tool): not loaded, not watched
+  if (rel.length > 1 && rel[0] === "tools") return "ignore";
   if (!/\.(ts|js|json)$/.test(base) || /\.test\.(ts|js)$/.test(base) || base.endsWith(".d.ts"))
     return "ignore";
   if (rel.length === 1 && /^(package(-lock)?|tsconfig|jsconfig)\.json$/.test(base)) return "ignore";
   return rel.length === 1 && isServiceFile(base) ? "reload" : "helper";
 }
+
+// ---------------------------------------------------------------------------------------------
+// Hot reload of helpers. A module is cached by its path for the life of the process, so a service
+// file is imported from a copy, and every helper it imports from the services directory (lib/x.ts,
+// _x.ts) from a copy named after its content and its own helpers' (.x.<hash>.ts, next to it so
+// its imports resolve as the original's). A helper that did not change keeps its name: one module,
+// shared. A changed helper gets a new name: the services that import it, directly or through
+// another helper, reload with the new code; the others keep running untouched.
+const IMPORT = /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)(["'])(\.{1,2}\/[^"']+)\2/g;
+const TAG = /^\..+\.[0-9a-f]{12}\.(ts|js|mts|mjs)$/;
+
+/** The files a module imports by a relative path, resolved. */
+export function relativeImports(file: string, text = readFileSync(file, "utf8")): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(IMPORT)) out.push(resolve(dirname(file), m[3]));
+  return out;
+}
+
+/** The helpers of the services directory a file uses, directly or through others. */
+export function helpersOf(dir: string, file: string): Set<string> {
+  const root = resolve(dir),
+    seen = new Set<string>();
+  const inside = (f: string) =>
+    f.startsWith(root + sep) && !f.split(sep).includes("node_modules") && existsSync(f);
+  const walk = (f: string) => {
+    for (const dep of relativeImports(f)) {
+      if (!inside(dep) || seen.has(dep)) continue;
+      seen.add(dep);
+      walk(dep);
+    }
+  };
+  walk(resolve(file));
+  return seen;
+}
+
+/** Deletes the content-named copies a previous process left (they are made again as needed). */
+export function cleanCopies(dir: string) {
+  const walk = (d: string) => {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      if (e.name === "node_modules") continue;
+      const f = join(d, e.name);
+      if (e.isDirectory()) {
+        if (!e.name.startsWith(".")) walk(f);
+      } else if (TAG.test(e.name)) {
+        try {
+          unlinkSync(f);
+        } catch {}
+      }
+    }
+  };
+  if (existsSync(dir)) walk(dir);
+}
+
+/** What a reload did, for any client (retained on $runtime/<id>/reload). */
+export type ReloadResult = {
+  at: string;
+  file: string;
+  /** reload: a service file; helper: a helper and the services that use it; unload. */
+  kind: "reload" | "helper" | "unload";
+  ok: boolean;
+  services: { id: string; ok: boolean; ms?: number; error?: string }[];
+  error?: string;
+  diagnostics?: { file?: string; line: number; col: number; message: string }[];
+};
 
 export class Host {
   bus: Bus;
@@ -779,6 +847,12 @@ export class Host {
   urls: { local: string | null; public: string | null } = { local: null, public: null };
   /** The house's facts (the `home` service's state): settings with `fromHome` follow them. */
   home: Record<string, any> = {};
+  /** The services directory (helpers are resolved inside it). */
+  dir: string | null = null;
+  /** Before a reload (WATCH=check): a file with errors is not loaded. Set by the process. */
+  checkBeforeLoad: ((file: string) => Promise<ReloadResult["diagnostics"] | null>) | null = null;
+  /** Content-named copies in use, by original file. */
+  private copies = new Map<string, string>();
   private clockTimer: any;
 
   constructor(
@@ -979,15 +1053,42 @@ export class Host {
     return null;
   }
 
+  /** The copy a module is imported from: named after its content and its helpers' (see above). */
+  private copyOf(file: string, stack: string[] = []): string {
+    const root = this.dir ? resolve(this.dir) : dirname(file);
+    let text = readFileSync(file, "utf8");
+    text = text.replace(IMPORT, (all, pre, q, spec) => {
+      const dep = resolve(dirname(file), spec);
+      const helper =
+        dep.startsWith(root + sep) &&
+        !dep.split(sep).includes("node_modules") &&
+        existsSync(dep) &&
+        !stack.includes(dep); // an import cycle keeps its original path
+      if (!helper) return all;
+      const copy = this.copyOf(dep, [...stack, file]);
+      let rel = relative(dirname(file), copy).split(sep).join("/");
+      if (!rel.startsWith("./") && !rel.startsWith("../")) rel = `./${rel}`;
+      return `${pre}${q}${rel}${q}`;
+    });
+    const hash = createHash("sha1").update(text).digest("hex");
+    // a service's copy: a new name when it or one of its helpers changed (the cache is by path)
+    if (!stack.length)
+      return this.write(file, text, `${statSync(file).mtimeMs}-${hash.slice(0, 8)}`);
+    return this.write(file, text, hash.slice(0, 12));
+  }
+  private write(file: string, text: string, tag: string) {
+    const ext = file.slice(file.lastIndexOf("."));
+    const copy = join(dirname(file), `.${basename(file, ext)}.${tag.replace(".", "_")}${ext}`);
+    if (!existsSync(copy) || readFileSync(copy, "utf8") !== text) writeFileSync(copy, text);
+    return copy;
+  }
+
   async loadFile(file: string) {
     const version = String(statSync(file).mtimeMs);
     // A new path each time: Bun's module cache ignores query strings (Node's does not).
-    // The copy sits next to the file so its relative imports still resolve.
-    const copy = join(
-      dirname(file),
-      `.${basename(file)}.${version.replace(".", "_")}${file.slice(file.lastIndexOf("."))}`,
-    );
-    copyFileSync(file, copy);
+    // The copy sits next to the file so its relative imports still resolve; its helpers are
+    // imported from content-named copies (see copyOf).
+    const copy = this.copyOf(file);
     let mod: any;
     try {
       mod = await import(pathToFileURL(copy).href);
@@ -1032,8 +1133,91 @@ export class Host {
     return { id: spec.id, ms: performance.now() - t };
   }
 
+  /** Says what a reload did: in the log and on $runtime/<id>/reload (retained). */
+  private reported(r: Omit<ReloadResult, "at">) {
+    const out: ReloadResult = { at: new Date().toISOString(), ...r };
+    this.bus.publish(`${this.root}/$runtime/${this.runtimeId}/reload`, out, {
+      retain: true,
+      src: this.runtimeId,
+    });
+    return out;
+  }
+
+  /** Reloads one service file (WATCH=check: only if it type-checks). */
+  async reloadFile(file: string): Promise<ReloadResult> {
+    const base = relative(this.dir || dirname(file), file);
+    const diagnostics = this.checkBeforeLoad ? await this.checkBeforeLoad(file) : null;
+    if (diagnostics?.length) {
+      log.error(
+        `reload ${base}: not loaded, it does not type-check (the previous version keeps running):\n${diagnostics
+          .slice(0, 5)
+          .map((d) => `  ${d.file ?? base}:${d.line}:${d.col} ${d.message}`)
+          .join("\n")}`,
+      );
+      return this.reported({
+        file: base,
+        kind: "reload",
+        ok: false,
+        services: [],
+        error: "type errors",
+        diagnostics,
+      });
+    }
+    try {
+      const r = await this.loadFile(file);
+      log.info(`reloaded ${r.id} (${r.ms.toFixed(0)} ms)`);
+      return this.reported({
+        file: base,
+        kind: "reload",
+        ok: true,
+        services: [{ id: r.id, ok: true, ms: Math.round(r.ms) }],
+      });
+    } catch (e: any) {
+      log.error(`reload ${base} failed, the previous version keeps running:`, e?.message || e);
+      return this.reported({
+        file: base,
+        kind: "reload",
+        ok: false,
+        services: [],
+        error: e?.message || String(e),
+      });
+    }
+  }
+
+  /** A helper changed: reloads the services that use it, directly or through another helper. */
+  async reloadHelper(file: string): Promise<ReloadResult> {
+    const dir = this.dir || dirname(file);
+    const base = relative(dir, file);
+    const users = [...this.byFile.keys()].filter((f) => helpersOf(dir, f).has(resolve(file)));
+    if (!users.length) {
+      log.info(`helper ${base} changed: no running service uses it`);
+      return this.reported({ file: base, kind: "helper", ok: true, services: [] });
+    }
+    log.info(`helper ${base} changed: reloading ${users.map((f) => basename(f)).join(", ")}`);
+    const services: ReloadResult["services"] = [];
+    const diagnostics: NonNullable<ReloadResult["diagnostics"]> = [];
+    for (const f of users) {
+      const r = await this.reloadFile(f);
+      services.push(
+        r.ok ? r.services[0] : { id: this.byFile.get(f) || basename(f), ok: false, error: r.error },
+      );
+      if (r.diagnostics) diagnostics.push(...r.diagnostics);
+    }
+    const ok = services.every((x) => x.ok);
+    return this.reported({
+      file: base,
+      kind: "helper",
+      ok,
+      services,
+      ...(ok ? {} : { error: "some services did not reload" }),
+      ...(diagnostics.length ? { diagnostics } : {}),
+    });
+  }
+
   /** Loads every service file of a directory (concurrently). only/skip: service file names without extension. */
   async loadDir(dir: string, opts: { only?: string[]; skip?: string[] } = {}) {
+    this.dir = resolve(dir);
+    cleanCopies(dir);
     const files = readdirSync(dir)
       .filter(isServiceFile)
       .filter((f) => {
@@ -1072,12 +1256,13 @@ export class Host {
     log.info(`unloaded ${id} (${basename(file)} is gone)`);
   }
 
-  // Hot reload: a changed file restarts only its service; state and timers carry over (MQTT).
-  // A deleted file stops its service. A changed helper (a file the services import, in a
-  // subdirectory or named _x.ts) cannot be reloaded in place (the module cache keeps it):
-  // onHelperChange is called, and the runtime restarts itself.
-  watchDir(dir: string, onHelperChange?: (file: string) => void) {
+  // Hot reload: a changed service file restarts only its service; state and timers carry over
+  // (MQTT). A changed helper reloads the services that use it, and no other. A deleted file stops
+  // its service. Each reload's result is on $runtime/<id>/reload.
+  watchDir(dir: string) {
+    this.dir = resolve(dir);
     const due = new Map<string, any>();
+    let chain: Promise<unknown> = Promise.resolve();
     const w = watch(dir, { recursive: true }, (_ev, name) => {
       if (!name) return;
       const file = resolve(join(dir, name.toString()));
@@ -1087,23 +1272,20 @@ export class Host {
       clearTimeout(due.get(file));
       due.set(
         file,
-        setTimeout(async () => {
-          if (action === "helper") {
-            log.info(`helper ${relative(resolve(dir), file)} changed`);
-            onHelperChange?.(file);
-            return;
-          }
-          if (!existsSync(file))
-            return this.unloadFile(file).catch((e) => log.error(`unload ${base}:`, e));
-          try {
-            const r = await this.loadFile(file);
-            log.info(`reloaded ${r.id} (${r.ms.toFixed(0)} ms)`);
-          } catch (e: any) {
-            log.error(
-              `reload ${base} failed, the previous version keeps running:`,
-              e?.message || e,
-            );
-          }
+        setTimeout(() => {
+          // one reload at a time: two saves in a row reload in order
+          chain = chain.then(async () => {
+            if (action === "helper") {
+              if (existsSync(file)) await this.reloadHelper(file);
+              return;
+            }
+            if (!existsSync(file)) {
+              await this.unloadFile(file).catch((e) => log.error(`unload ${base}:`, e));
+              this.reported({ file: base, kind: "unload", ok: true, services: [] });
+              return;
+            }
+            await this.reloadFile(file);
+          });
         }, 150),
       );
     });
@@ -1125,7 +1307,12 @@ export class Host {
  * imported). Bun gathers syntax errors in an AggregateError of BuildMessages with a position;
  * Node puts "file:line" on the first line of the stack. Other errors are kept as they are. */
 export function importError(e: any, copy: string, file: string): Error {
-  const fix = (s: string) => s.split(copy).join(file);
+  // the copy and its helpers' content-named copies (lib/.x.0123456789ab.ts) → the real files
+  const fix = (s: string) =>
+    s
+      .split(copy)
+      .join(file)
+      .replace(/([/\\])\.([^/\\\s]+?)\.[0-9a-f]{12}\.(ts|js|mts|mjs)\b/g, "$1$2.$3");
   const show = (f: string) => (f.startsWith(process.cwd() + "/") ? relative(process.cwd(), f) : f);
   const rel = show(file);
   const where = (f: string | undefined, line?: number, col?: number) =>

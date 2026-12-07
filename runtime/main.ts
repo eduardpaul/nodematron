@@ -7,8 +7,11 @@
 // Env:
 //   BROKER (mqtt://127.0.0.1:1883), ROOT (home), RUNTIME_ID (main)
 //   BROKER_USERNAME  a broker that asks for a login: this user, and the secret BROKER_PASSWORD
-//   WATCH=1          hot reload: a saved service restarts alone; a changed helper (or a file under
-//                    integrations/) restarts the process
+//   WATCH=1          hot reload: a saved service restarts alone; a changed helper reloads the services
+//                    that import it; a file under integrations/ restarts the process
+//   WATCH=check      the same, but a file is type-checked first: with errors it is not loaded, the
+//                    running version stays (each reload's result: $runtime/<id>/reload)
+//   PUBLIC_URL       how the runtime's HTTP server is reached from outside (ctx.url, ctx.blob)
 //   DRY_RUN=1        nothing leaves the runtime: MQTT outside ROOT and non-GET HTTP are logged, not sent
 //   SERVICES=a,b     only these service files;  SERVICES_SKIP=a,b  all but these
 //   HTTP_PORT (8780; 0 = none), HTTP_HOST (127.0.0.1): services' routes and the studio (/studio)
@@ -144,13 +147,14 @@ if (env.TYPES_OUT) host.watchTypes(env.TYPES_OUT);
 const loaded = await host.loadDir(dir, { only: list(env.SERVICES), skip: list(env.SERVICES_SKIP) });
 host.watchClock();
 
-// Hot reload (WATCH=1). A changed helper can't be reloaded in place: start a fresh process.
-if (env.WATCH === "1") {
+// Hot reload (WATCH=1 or check). A service file or a helper reloads in place; a framework
+// integration (cached by the framework's own imports) restarts the process.
+if (env.WATCH === "1" || env.WATCH === "check") {
   let restarting = false;
   const restart = () => {
     if (restarting) return;
     restarting = true;
-    log.info("a helper changed: restarting the runtime");
+    log.info("an integration changed: restarting the runtime");
     void shutdown(() => {
       spawn(process.execPath, process.execArgv.concat(process.argv.slice(1)), {
         stdio: "inherit",
@@ -159,7 +163,20 @@ if (env.WATCH === "1") {
       }).unref();
     });
   };
-  host.watchDir(dir, restart);
+  if (env.WATCH === "check") {
+    const { typecheck, typesFile } = await import("../studio/typecheck.ts");
+    const { join: joinPath, resolve: resolvePath } = await import("node:path");
+    const tsconfig = joinPath(resolvePath(dir), "tsconfig.json");
+    host.checkBeforeLoad = async (file) => {
+      const r = await typecheck(file, readFileSync(file, "utf8"), {
+        types: typesFile(dir),
+        tsconfig: existsSync(tsconfig) ? tsconfig : undefined,
+      });
+      if (r.skipped) log.warn(`WATCH=check: ${r.skipped}; loading without a check`);
+      return r.ok ? null : r.diagnostics;
+    };
+  }
+  host.watchDir(dir);
   // the integrations the directory re-exports: their modules are cached, so a change restarts
   const integrations = fileURLToPath(new URL("../integrations/", import.meta.url));
   if (existsSync(integrations)) {
@@ -183,6 +200,13 @@ if (env.WATCH === "1") {
 
 // HTTP: services' routes, and the studio.
 const port = Number(env.HTTP_PORT ?? 8780);
+host.urls = {
+  local:
+    port > 0
+      ? `http://${!env.HTTP_HOST || env.HTTP_HOST === "0.0.0.0" ? "127.0.0.1" : env.HTTP_HOST}:${port}`
+      : null,
+  public: env.PUBLIC_URL ? env.PUBLIC_URL.replace(/\/+$/, "") : null,
+};
 if (port > 0) {
   const mounts: Mount[] = [];
   const studioFile = new URL("../studio/server.ts", import.meta.url);

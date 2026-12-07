@@ -35,6 +35,21 @@ function makeApp() {
     // biome-ignore lint/suspicious/noTemplateCurlyInString: the file's source, with a template literal
     "node_modules/greeting/index.js": "export const greet = (name) => `hola, ${name}`;\n",
     "lib/words.ts": 'export const WHO = "mundo";\n',
+    "lib/punct.ts":
+      'import { WHO } from "./words.ts";\nexport const BANG = WHO === "mundo" ? "!" : "?";\n',
+    "other.ts": [
+      'import { defineService } from "../runtime/host.ts";',
+      'import { BANG } from "./lib/punct.ts";',
+      "export default defineService({",
+      '  id: "other", state: { mark: "" },',
+      "  setup(ctx) { ctx.setState({ mark: BANG }); },",
+      "});",
+    ].join("\n"),
+    "plain.ts": [
+      'import { defineService } from "../runtime/host.ts";',
+      'export default defineService({ id: "plain", state: { n: 0 }, setup(ctx) { ctx.setState({ n: ctx.state.n + 1 }); } });',
+    ].join("\n"),
+    "tools/pair.ts": 'console.log("run by hand");\n',
     "hello.ts": [
       'import { defineService } from "../runtime/host.ts";',
       'import { greet } from "greeting";',
@@ -70,7 +85,7 @@ test("a services directory outside the repo runs: its own npm package, a helper,
     const t = await harness();
     const r = await t.host.loadDir(dir);
     assert.deepEqual(r.failed, []);
-    assert.deepEqual(r.files, ["hello.ts", "sun.ts"]);
+    assert.deepEqual(r.files, ["hello.ts", "other.ts", "plain.ts", "sun.ts"]);
     assert.equal(t.state("hello").text, "hola, mundo");
     assert.equal(await t.call("hello", "again"), "hola, mundo!");
     assert.equal(typeof t.state("sun").dark, "boolean", "the integration it re-exports runs");
@@ -100,6 +115,48 @@ test("test/run.ts runs the tests of a directory outside the repo", async () => {
     const code = await new Promise<number | null>((res) => p.on("close", res));
     assert.equal(code, 0, out);
     assert.match(out, /1 passed, 0 failed/);
+  } finally {
+    done();
+  }
+});
+
+test("hot reload of a helper: the services that import it (also through another helper) reload with the new code, the others keep running", async () => {
+  const { dir, done } = makeApp();
+  try {
+    const t = await harness();
+    await t.host.loadDir(dir);
+    assert.equal(t.state("other").mark, "!");
+    const plain = t.instance("plain");
+    writeFileSync(join(dir, "lib/words.ts"), 'export const WHO = "amigos";\n');
+    const r = await t.host.reloadHelper(join(dir, "lib/words.ts"));
+    await t.settle();
+    assert.equal(r.ok, true);
+    assert.deepEqual(r.services.map((s) => s.id).sort(), ["hello", "other"]);
+    assert.equal(t.state("hello").text, "hola, amigos", "a direct user has the new code");
+    assert.equal(t.state("other").mark, "?", "a user through another helper too");
+    assert.equal(t.instance("plain"), plain, "a service that does not use it is not touched");
+    assert.equal(t.retained("home/$runtime/test/reload").services.length, 2);
+    // a helper nobody uses: nothing reloads
+    const none = await t.host.reloadHelper(join(dir, "tools/pair.ts"));
+    assert.deepEqual(none.services, []);
+  } finally {
+    done();
+  }
+});
+
+test("WATCH=check: a file that does not type-check is not loaded, the running version stays, the errors are in the result", async () => {
+  const { dir, done } = makeApp();
+  try {
+    const t = await harness();
+    await t.host.loadDir(dir);
+    const before = t.instance("plain");
+    t.host.checkBeforeLoad = async () => [{ line: 2, col: 5, message: "Cannot find name 'nope'." }];
+    const r = await t.host.reloadFile(join(dir, "plain.ts"));
+    assert.equal(r.ok, false);
+    assert.equal(r.error, "type errors");
+    assert.match(r.diagnostics![0].message, /nope/);
+    assert.equal(t.instance("plain"), before);
+    assert.equal(t.retained("home/$runtime/test/reload").ok, false);
   } finally {
     done();
   }
