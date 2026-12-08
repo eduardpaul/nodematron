@@ -429,6 +429,12 @@ export const CTX: Record<string, CtxMember> = {
     icon: "✉",
     describe: () => ({ target: "notifier", label: "✉ takes a notice back", argsAt: 1 }),
   },
+  "notices.answer": {
+    role: "effect",
+    kind: "notify",
+    icon: "✉",
+    describe: () => ({ target: "chat", label: "✉ answers a button", argsAt: 1 }),
+  },
   // a loop and a link run their callbacks in the service's turns
   loop: { role: "register", kind: "loop" },
   link: { role: "register", kind: "link" },

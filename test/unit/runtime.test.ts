@@ -2230,6 +2230,123 @@ test("notify: every notifier, concurrently; one failing is a warning, all failin
   );
 });
 
+test("notify: per gives one notifier its own extras in the same call, kept by a durable retry; a notifier without edit is left alone", async () => {
+  const t = await harness();
+  const chat = await t.notifier("chat-a");
+  let pushDown = false;
+  const push = await t.fake({
+    id: "push",
+    provides: ["notifier"],
+    commands: {
+      send: (a) => {
+        if (pushDown) throw new Error("push does not answer");
+        return { message_id: 7, chat: a.chat };
+      },
+    },
+  });
+  await t.start(
+    defineService({
+      id: "bell",
+      store: { sent: null as any },
+      commands: {
+        ring: {
+          doc: "",
+          async run(ctx) {
+            const sent = await ctx.notify("Doorbell", {
+              to: "owner",
+              per: { push: { kind: "alarm", open: "/camera" } },
+              durable: { key: "ring" },
+            });
+            ctx.setStore({ sent });
+            return sent;
+          },
+        },
+        seen: {
+          doc: "",
+          run: (ctx) => ctx.notices.edit(ctx.store.sent, { text: "Doorbell (seen)" }),
+        },
+      },
+    }),
+  );
+  const sent = await t.call("bell", "ring");
+  assert.deepEqual(chat.last("send"), { text: "Doorbell", chat: "owner" });
+  assert.deepEqual(push.last("send"), {
+    text: "Doorbell",
+    chat: "owner",
+    kind: "alarm",
+    open: "/camera",
+  });
+  assert.deepEqual(
+    sent.sent.map((x: any) => x.service),
+    ["chat-a", "push"],
+  );
+  await t.call("bell", "seen");
+  assert.deepEqual(chat.last("edit"), { chat: "owner", message_id: 101, text: "Doorbell (seen)" });
+  assert.ok(!t.logs.some((l) => l.includes("edit on push")), "push has no edit: it is not asked");
+  // push is down: the notice waits for it alone, and goes again with its extras
+  pushDown = true;
+  const mark = push.mark();
+  await t.call("bell", "ring");
+  assert.deepEqual(t.store("bell").$outbox.ring.opts.via, ["push"]);
+  pushDown = false;
+  await t.restart({ downFor: "1s" });
+  await t.advance("1m");
+  assert.equal(t.store("bell").$outbox, undefined);
+  assert.equal(chat.of("send").length, 2, "the chat that answered is not told again");
+  assert.deepEqual(t.instance("push") && push.since(mark).at(-1)?.args, {
+    text: "Doorbell",
+    chat: "owner",
+    kind: "alarm",
+    open: "/camera",
+  });
+});
+
+test("notices.answer: a pressed button is answered through the chat it came from; no callback_id, no answer", async () => {
+  const t = await harness();
+  const chat = await t.notifier();
+  const other = await t.notifier("other-chat");
+  await t.start(
+    defineService({
+      id: "lights",
+      state: { on: false },
+      chat: {
+        buttons: async (ctx, press) => {
+          ctx.setState({ on: press.data === "on" });
+          await ctx.notices.answer(press, `lights ${press.data}`);
+        },
+      },
+    }),
+  );
+  await chat.press("lights:on", { callback_id: "cb-1" });
+  assert.equal(t.state("lights").on, true);
+  assert.deepEqual(chat.last("answer"), { callback_id: "cb-1", text: "lights on" });
+  await chat.press("lights:off");
+  assert.equal(chat.of("answer").length, 1, "a press without a callback_id is not answered");
+  assert.equal(other.of("answer").length, 0, "only the chat it came through");
+});
+
+test("harness: a notifier fails only the calls a function picks, by their arguments or command", async () => {
+  const t = await harness();
+  const chat = await t.notifier();
+  chat.failing((a) => a.chat === "owner");
+  await assert.rejects(
+    t.call("telegram", "send", { text: "a", chat: "owner" }),
+    /telegram does not answer/,
+  );
+  assert.equal((await t.call("telegram", "send", { text: "b", chat: "house" })).chat, "house");
+  chat.failing((_a, command) => command === "edit" && "message too old");
+  assert.equal((await t.call("telegram", "send", { text: "c", chat: "owner" })).chat, "owner");
+  await assert.rejects(
+    t.call("telegram", "edit", { chat: "owner", message_id: 1 }),
+    /message too old/,
+  );
+  chat.failing("down for maintenance");
+  await assert.rejects(t.call("telegram", "send", { text: "d" }), /down for maintenance/);
+  chat.failing(false);
+  await t.call("telegram", "send", { text: "e" });
+  assert.deepEqual(chat.texts(), ["a", "b", "c", "d", "e"], "refused calls are recorded too");
+});
+
 test("chat commands and buttons declared in the spec: in $meta, run through $chat and $button", async () => {
   const t = await harness();
   const chat = await t.notifier();

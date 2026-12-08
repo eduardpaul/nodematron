@@ -1001,15 +1001,19 @@ export class Harness {
   }
 
   /** A notifier and chat (like the house chat) built from the contracts: records what is sent
-   * (send, edit, delete, answer, file, register). `failing()` makes it refuse, `delay(ms)` makes
-   * it slow; `press`, `command`, `message` and `voice` act as a person in the chat. */
+   * (send, edit, delete, answer, file, register). `failing()` makes it refuse (every call, or the
+   * ones a function picks by their arguments), `delay(ms)` makes it slow; `press`, `command`,
+   * `message` and `voice` act as a person in the chat. */
   async notifier(id = "telegram") {
+    type Refuse = (args: any, command: string) => boolean | string | null | undefined;
+    const down = `${id} does not answer`;
     let n = 100,
-      failing: string | null = null,
+      failing: Refuse | null = null,
       delayMs = 0;
-    const answer = (value: (a: any) => any) => async (a: any) => {
+    const answer = (command: string, value: (a: any) => any) => async (a: any) => {
       if (delayMs) await new Promise((r) => setTimeout(r, delayMs));
-      if (failing) throw new Error(failing);
+      const why = failing?.(a, command);
+      if (why) throw new Error(why === true ? down : why);
       return value(a);
     };
     const contract = (c: string) =>
@@ -1024,19 +1028,23 @@ export class Harness {
         voice: "a voice message",
       },
       commands: {
-        send: answer((a) => ({ message_id: ++n, chat: a.chat ?? "house" })),
-        edit: answer(() => ({ ok: true })),
-        delete: answer(() => ({ ok: true })),
-        answer: answer(() => ({ ok: true })),
-        file: answer((a) => ({ message_id: ++n, chat: a.chat ?? "house" })),
-        register: answer(() => ({ ok: true })),
+        send: answer("send", (a) => ({ message_id: ++n, chat: a.chat ?? "house" })),
+        edit: answer("edit", () => ({ ok: true })),
+        delete: answer("delete", () => ({ ok: true })),
+        answer: answer("answer", () => ({ ok: true })),
+        file: answer("file", (a) => ({ message_id: ++n, chat: a.chat ?? "house" })),
+        register: answer("register", () => ({ ok: true })),
       },
     });
     const self = this;
     return Object.assign(f, {
-      /** Sends fail (with this reason) until failing(false). */
-      failing(on: boolean | string = true) {
-        failing = on === false ? null : on === true ? `${id} does not answer` : on;
+      /** Its commands fail (with this reason) until failing(false). A function fails only the
+       * calls it picks, by their arguments and the command's name: the sends to one chat
+       * (`(a) => a.chat === "owner"`), only the edits (`(_a, command) => command === "edit"`); it
+       * answers true, or the reason. */
+      failing(on: boolean | string | Refuse = true) {
+        failing =
+          on === false ? null : typeof on === "function" ? on : () => (on === true ? down : on);
       },
       /** Every answer takes this long. */
       delay(ms: number | string) {

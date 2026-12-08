@@ -97,3 +97,141 @@ test("an alert the notifier refused is tried again a minute later, not at once",
   assert.equal(tries(), 2);
   assert.equal(t.store("monitor").alerts.bat.toldAt !== null, true);
 });
+
+test("a reminder the notifier refused is not dropped: it is tried again a minute later", async () => {
+  const t = await harness();
+  const chat = await t.notifier();
+  await t.start(monitor({ remindMs: 60 * 60e3, notify: { to: "owner" } }));
+  await t.call("monitor", "raise", { key: "bat", text: "Porch battery 5 %" });
+  chat.failing();
+  await t.advance("1h");
+  assert.equal(chat.of("send").length, 2, "the reminder was tried");
+  chat.failing(false);
+  await t.advance("30s");
+  assert.equal(chat.of("send").length, 2, "not at once");
+  await t.advance("31s");
+  assert.equal(chat.texts().at(-1), "Still: Porch battery 5 %");
+  assert.equal(t.store("monitor").alerts.bat.reminders, 1);
+});
+
+const GROUP = { title: "Devices unreachable" };
+
+test("a group is one notice: another alert is a line edited into it, a cleared one leaves it, the last one says it is over", async () => {
+  const t = await harness();
+  const chat = await t.notifier();
+  await t.start(monitor({ group: GROUP, notify: { to: "owner" } }));
+  await t.call("monitor", "raise", { key: "porch", text: "Porch sensor" });
+  await t.advance("20s");
+  await t.call("monitor", "raise", { key: "hall", text: "Hall sensor" });
+  await t.call("monitor", "raise", { key: "hall", text: "Hall sensor" });
+  assert.deepEqual(chat.texts(), ["Devices unreachable:\n- Porch sensor"], "one notice");
+  assert.deepEqual(chat.of("edit"), [
+    { chat: "owner", message_id: 101, text: "Devices unreachable:\n- Porch sensor\n- Hall sensor" },
+  ]);
+  await t.restart();
+  // the first alert kept the notice: the one that is left keeps it now
+  await t.call("monitor", "clear", { key: "porch" });
+  assert.equal(chat.last("edit").text, "Devices unreachable:\n- Hall sensor");
+  await t.call("monitor", "raise", { key: "hall", text: "Hall sensor (2 h)" });
+  assert.equal(chat.last("edit").text, "Devices unreachable:\n- Hall sensor (2 h)");
+  await t.call("monitor", "clear", { key: "hall" });
+  assert.deepEqual(chat.texts(), [
+    "Devices unreachable:\n- Porch sensor",
+    "Over: Devices unreachable",
+  ]);
+  assert.deepEqual(t.store("monitor").alerts, {});
+  assert.equal(t.timers("monitor").length, 0);
+});
+
+test("a group's notice is edited only while it is fresh: a later alert, and a reminder, replace it with a new one", async () => {
+  const t = await harness();
+  const chat = await t.notifier();
+  await t.start(
+    monitor({
+      group: { title: "Batteries low", freshMs: 5 * 60e3 },
+      remindMs: 60 * 60e3,
+      maxReminders: 1,
+    }),
+  );
+  await t.call("monitor", "raise", { key: "a", text: "Porch 5 %" });
+  await t.advance("6m");
+  await t.call("monitor", "raise", { key: "b", text: "Hall 8 %" });
+  assert.equal(chat.of("edit").length, 0, "an edit six minutes later would go unseen");
+  assert.deepEqual(chat.texts(), [
+    "Batteries low:\n- Porch 5 %",
+    "Batteries low:\n- Porch 5 %\n- Hall 8 %",
+  ]);
+  assert.deepEqual(
+    chat.of("delete").map((d: any) => d.message_id),
+    [101],
+    "the notice it replaces is taken back",
+  );
+  await t.advance("1h");
+  assert.equal(chat.texts().at(-1), "Still: Batteries low:\n- Porch 5 %\n- Hall 8 %");
+  assert.deepEqual(
+    chat.of("delete").map((d: any) => d.message_id),
+    [101, 102],
+  );
+  await t.advance("3h");
+  assert.equal(chat.texts().length, 3, "one reminder for the group, not one per alert");
+  // a line that goes edits the newest notice, whatever its age
+  await t.call("monitor", "clear", { key: "a" });
+  assert.deepEqual(chat.last("edit"), {
+    chat: "house",
+    message_id: 103,
+    text: "Batteries low:\n- Hall 8 %",
+  });
+});
+
+test("a group in quiet hours, or with the notifier down, is told later as one notice", async () => {
+  const t = await harness({ at: "2026-03-10T12:00:00Z" });
+  const chat = await t.notifier();
+  const now = minuteOfDay();
+  await t.start(monitor({ group: GROUP, quiet: { from: hhmm(now - 60), to: hhmm(now + 30) } }));
+  await t.call("monitor", "raise", { key: "a", text: "A" });
+  await t.call("monitor", "raise", { key: "b", text: "B" });
+  await t.call("monitor", "raise", { key: "c", text: "C" });
+  await t.call("monitor", "clear", { key: "c" });
+  assert.equal(chat.calls.length, 0, "nothing in quiet hours, not even for the one that cleared");
+  chat.failing((_a, command) => command === "send");
+  await t.advance(30.5 * 60e3);
+  assert.equal(chat.of("send").length, 1, "tried when the quiet hours end");
+  chat.failing(false);
+  await t.advance("31s");
+  assert.deepEqual(
+    chat.calls.filter((c) => !c.error).map((c) => c.args.text),
+    ["Devices unreachable:\n- A\n- B"],
+  );
+  // quiet hours again the next day: a changed line is edited without a sound, nothing is told
+  await t.advance("23h");
+  await t.call("monitor", "raise", { key: "a", text: "A (a day)" });
+  assert.equal(chat.of("send").length, 2);
+  assert.equal(chat.last("edit").text, "Devices unreachable:\n- A (a day)\n- B");
+});
+
+test("a group's line the notifier did not take is not told: tried again, and a notice that cannot be edited is replaced", async () => {
+  const t = await harness();
+  const chat = await t.notifier();
+  await t.start(monitor({ group: GROUP }));
+  await t.call("monitor", "raise", { key: "a", text: "A" });
+  // the notifier is down while the notice is fresh: neither the edit nor a new notice goes
+  chat.failing();
+  await t.advance("1m");
+  await t.call("monitor", "raise", { key: "b", text: "B" });
+  assert.equal(t.store("monitor").alerts.b.toldAt, null, "nobody saw the line");
+  chat.failing(false);
+  await t.advance("61s");
+  assert.equal(chat.last("edit").text, "Devices unreachable:\n- A\n- B");
+  assert.equal(t.store("monitor").alerts.b.toldAt !== null, true);
+  // the notice is gone from the chat (or too old to edit): the line comes as a new notice
+  chat.failing((_a, command) => command === "edit" && "message to edit not found");
+  await t.call("monitor", "raise", { key: "c", text: "C" });
+  assert.equal(chat.texts().at(-1), "Devices unreachable:\n- A\n- B\n- C");
+  assert.equal(t.store("monitor").alerts.c.toldAt !== null, true);
+  await t.restart();
+  assert.equal(
+    t.store("monitor").alerts.a.notice.sent.sent[0].message_id,
+    102,
+    "kept: the new one",
+  );
+});

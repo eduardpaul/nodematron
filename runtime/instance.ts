@@ -1153,15 +1153,28 @@ export class Instance {
   }
 
   // ------------------------------------------------------------------ notices
+  /** Whether a service has a command its contract leaves optional (edit, delete, answer): one
+   * that is known to lack it is not asked. A service not known yet is asked, and says so. */
+  private takes(service: string, command: string): boolean {
+    const meta = this.host.registry.get(service);
+    return !meta || !!meta.commands?.[command];
+  }
+
   /** Sends to the notifiers (ctx.notify). */
   private async notify(text: string, opts: NotifyOptions = {}): Promise<Sent> {
-    const { to, via, durable, ...extra } = opts;
+    const { to, via, durable, per, ...extra } = opts;
     const targets: string[] = via ?? this.ctx.services("notifier").map((m: any) => m.id as string);
-    const args = { text, ...extra, ...(to !== undefined ? { chat: to } : {}) };
+    // what every notifier takes, then what only this one does (`per`)
+    const args = (id: string) => ({
+      text,
+      ...extra,
+      ...(to !== undefined ? { chat: to } : {}),
+      ...(per?.[id] || {}),
+    });
     const results = await Promise.all(
       targets.map(async (id) => {
         try {
-          return { id, ok: true as const, value: await this.ctx.call(id as any, "send", args) };
+          return { id, ok: true as const, value: await this.ctx.call(id as any, "send", args(id)) };
         } catch (e) {
           return { id, ok: false as const, error: errorText(e) };
         }
@@ -1173,7 +1186,7 @@ export class Instance {
       if (r.ok)
         sent.push({
           service: r.id,
-          chat: r.value?.chat ?? (to === undefined ? null : to),
+          chat: r.value?.chat ?? per?.[r.id]?.chat ?? (to === undefined ? null : to),
           message_id: r.value?.message_id ?? null,
         });
       else failed.push({ service: r.id, error: r.error });
@@ -2009,24 +2022,47 @@ export class Instance {
       notices: {
         async edit(sent: Sent, patch: { text?: string; buttons?: any[] }) {
           await Promise.all(
-            (sent?.sent || []).map((s) =>
-              ctx
-                .call(s.service as any, "edit", {
-                  chat: s.chat,
-                  message_id: s.message_id,
-                  ...patch,
-                })
-                .catch((e) => self.log.warn(`edit on ${s.service}: ${errorText(e)}`)),
-            ),
+            (sent?.sent || [])
+              .filter((s) => self.takes(s.service, "edit"))
+              .map((s) =>
+                ctx
+                  .call(s.service as any, "edit", {
+                    chat: s.chat,
+                    message_id: s.message_id,
+                    ...patch,
+                  })
+                  .catch((e) => self.log.warn(`edit on ${s.service}: ${errorText(e)}`)),
+              ),
           );
         },
         async delete(sent: Sent) {
           await Promise.all(
-            (sent?.sent || []).map((s) =>
-              ctx
-                .call(s.service as any, "delete", { chat: s.chat, message_id: s.message_id })
-                .catch((e) => self.log.warn(`delete on ${s.service}: ${errorText(e)}`)),
-            ),
+            (sent?.sent || [])
+              .filter((s) => self.takes(s.service, "delete"))
+              .map((s) =>
+                ctx
+                  .call(s.service as any, "delete", { chat: s.chat, message_id: s.message_id })
+                  .catch((e) => self.log.warn(`delete on ${s.service}: ${errorText(e)}`)),
+              ),
+          );
+        },
+        async answer(press: { callback_id?: any; via?: string }, text?: string) {
+          if (press?.callback_id === undefined || press.callback_id === null) return;
+          // the chat it came through; a press that does not say: every chat that answers presses
+          const chats = press.via
+            ? [press.via]
+            : ctx.services("chat").map((m: any) => m.id as string);
+          await Promise.all(
+            chats
+              .filter((id) => self.takes(id, "answer"))
+              .map((id) =>
+                ctx
+                  .call(id as any, "answer", {
+                    callback_id: press.callback_id,
+                    ...(text !== undefined ? { text } : {}),
+                  })
+                  .catch((e) => self.log.warn(`answer on ${id}: ${errorText(e)}`)),
+              ),
           );
         },
       },

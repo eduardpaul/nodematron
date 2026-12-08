@@ -288,6 +288,9 @@ export type NotifyOptions = {
   to?: string | number;
   /** Which notifiers (service ids; default: every service that provides "notifier"). */
   via?: string[];
+  /** What only one notifier takes, by its service id: merged over the rest for that one alone
+   * (`per: { push: { kind: "alarm", open: "/camera" } }`), so one call still reaches them all. */
+  per?: Record<string, Record<string, any>>;
   buttons?: any[];
   photo?: string;
   silent?: boolean;
@@ -369,10 +372,15 @@ export interface Ctx<
   /** Raw transports the runtime owns: closed on stop, silent in a dry run, faked in tests. */
   udp(): import("./transports.ts").UdpSocket;
   ws(url: string, opts?: import("./transports.ts").WsOptions): import("./transports.ts").WsConn;
-  /** Changes or removes a notice sent with notify. */
+  /** Changes or removes a notice sent with notify, and answers a pressed button. A notifier
+   * without the command (they are optional in its contract) is left alone; one that fails is a
+   * warning. */
   notices: {
     edit(sent: Sent, patch: { text?: string; buttons?: any[] }): Promise<void>;
     delete(sent: Sent): Promise<void>;
+    /** Answers a button press (the short text shown to who pressed it) through the chat it came
+     * from (`press.via`); a press without a callback_id is not answered. */
+    answer(press: Pick<ButtonPress, "callback_id" | "via">, text?: string): Promise<void>;
   };
   /** Its settings (declared in `settings`, set in the app: studio, chat, `ctl call <id> settings`).
    * A change restarts the service (or calls its onSettings). */
