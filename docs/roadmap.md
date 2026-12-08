@@ -1,7 +1,8 @@
 # Roadmap
 
 What comes next, and why. Each item names what was seen in real use and how to tell it is done.
-The items of the December review are done; what is left of it is under Next.
+The items of the December review are done; what is left of it is under Next. What each release
+changed: [CHANGELOG.md](../CHANGELOG.md).
 
 ## Where this comes from
 
@@ -31,7 +32,8 @@ automation (1,096 lines) is rules; the rest is plumbing the framework could carr
 - Studio (code as the model), `ctl`, generated types (`gen-types`).
 - Docker image (full and slim, amd64 and arm64), published on GHCR by the release workflow on a
   `v*` tag: `v1.0.0` is `ghcr.io/<owner>/nodematron:1.0.0` (and `-slim`, `latest`, `slim`).
-- Built-ins `sun`, `home`, `trace`, `z2m`; helpers `holds` and `turns`.
+- Built-ins `sun`, `home`, `trace`, `z2m`; helpers for holds, driving devices, alerts, chat
+  routing, times, bounded collections and a journal on disk (`integrations/lib/`).
 
 ### From the December review
 
@@ -106,6 +108,22 @@ retries a refused notice a minute later.
 the framework that runs them (`runtime/pin.ts`), so a folder needs no links into a checkout, and a
 copy installed for an editor's types never runs.
 
+**People, finished.** A notice to every target is one call: what only one notifier takes goes in
+`per`, and a durable retry keeps it. `ctx.notices.answer(press, text)` answers a button through the
+chat it came from; `edit` and `delete` leave alone a notifier without the command. `lib/alerts.ts`
+tells a family of alerts (`group`) as one notice and edits it; because an edit makes no sound, a
+later alert, a reminder and the end are new notices. A reminder the notifier refused is tried again.
+`t.notifier` fails only the calls a function picks (`chat.failing((a) => a.chat === "owner")`).
+
+**Looking back.** With a data directory (`DATA_DIR`) the trace is written to files by the hour
+(`lib/journal.ts`): it outlives a restart and a crash, and answers by time (`ctl why <id> --at`,
+`ctl trace --from --to`). The cause is kept across a durable timer, and across a device's answer
+as a guess that is marked. Its foreign topics are a setting.
+
+**A house that can be put back.** `ctl backup` writes every service's state and `$store` (settings,
+durable timers, notices waiting) to one file while the house runs; `ctl restore` puts them back,
+never under a service that runs. A broker that lost its data is no longer a lost house.
+
 **The house on the kit.** Its services keep no `WeakMap` keyed by `ctx`, no `config` command (live
 settings, moved by `migrate`), no hand-made poll loop, and take quiet hours from `home`; notices to
 two targets go through `ctx.notify` with `via`. The review's faults in its services are fixed, each
@@ -115,10 +133,10 @@ with a test, and it runs in production on this version.
 
 | What | Done when |
 |---|---|
-| **What `ctx.notify` still lacks.** One target's extras (push's `kind`, `open`) make a caller send to each target on its own; a button's answer is still a call to the notifier. | A notice to every target is one call; `ctx.notices.answer`. |
-| **Alerts in groups.** One alert per device floods a chat when a whole family of devices goes. | `lib/alerts.ts` sends one notice for a group and edits it. |
+| **Release 1.1.0.** `main` holds what was built since `v1.0.0`; `package.json` says 1.1.0 and the changelog lists what to check. | It has run in the house for a while; the tag `v1.1.0` is pushed and its image is on GHCR. |
+| **The house on what is new.** Its notices to several targets still send to each on its own; its battery and reachability alerts are one message per device. | Its services use `per`, `ctx.notices.answer` and alert groups; it runs `trace` with a data volume and a nightly `ctl backup`. |
 | **The last hand-made transports.** miIO on raw `dgram`, go2rtc's clip feed outside `ctx.link`. | miIO on `ctx.udp`; the feed is a link. |
-| **`t.notifier` that fails by arguments.** Today a stand-in fails every call or none. | A test can fail only the sends to one chat. |
+| **Backups without a cron job.** `ctl backup` is run by hand or by the machine's cron. | A schedule in the runtime writes one a night to the data directory and keeps the last few. |
 
 ## Later
 
@@ -142,9 +160,8 @@ people read (states, errors and notices are in the house's language inside other
 
 - Per-service broker ACLs, and `access: "owner"` enforced by the runtime. Today it is advisory: only
   the chat surface honours it.
-- A durable trace: kept across restarts, queried by time, with the cause kept across a durable
-  timer and across a device's answer.
-- A history service (state over time).
+- A history service (state over time), on the journal the trace writes with
+  (`integrations/lib/journal.ts`).
 - A client app or panel that builds its UI from `$meta` (`$meta`, `$summary` and the contracts are there).
 - Store that is private: `$store` is readable by anyone on the broker, and one service keeps device
   registrations there for want of another durable place.
@@ -168,6 +185,8 @@ Looked at, and left where it is.
 1. **Contracts are schemas** (`device`, `light`, `notifier`, `chat`), checked at start. Each is an
    API to keep stable; optional commands (`edit`, `delete`, `answer`) are checked only when present.
 2. **Tuning is settings** (`live: true` where a restart costs something), not `store` + `config`.
+3. **What is on `main` since `v1.0.0` is `v1.1.0`**: it adds to the API, and the changelog lists the
+   few things that behave differently (`provide` refuses an id that already runs).
 
 ## Open decisions
 
@@ -175,5 +194,7 @@ Looked at, and left where it is.
    table of texts per service that a services directory can override.
 2. **Which package first.** Recommended: Telegram, because the harness and the dry run already depend
    on its contract.
-3. **When to release what is on `main` since `v1.0.0`.** It adds to the API, and `provide` now
-   refuses an id that is already running. Recommended: `v1.1.0`, with that change in the notes.
+3. **A disk beside the broker.** The trace's files are the first thing the runtime writes outside a
+   services directory. They are a log that can be thrown away (`DATA_DIR`, off without it), never a
+   second store: state, store and timers stay on the broker. Decided this way for the trace; open
+   is whether the private store (Platform) goes the same way or stays on the broker behind ACLs.

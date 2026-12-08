@@ -10,7 +10,7 @@ in a services directory, tested by `<dir>/<name>.test.ts` in memory with a fake 
 | Directory | What |
 |---|---|
 | `runtime/`, `studio/`, `tools/`, `test/` | The framework: runtime, test harness, studio, `ctl`, `gen-types` |
-| `integrations/` (+ `lib/`) | Built-in services `sun`, `home`, `trace`, `z2m`; helpers `lib/holds.ts` (reasons with an end), `lib/turns.ts` (work that outlives a turn) |
+| `integrations/` (+ `lib/`) | Built-in services `sun`, `home`, `trace`, `z2m`; helpers `lib/holds.ts` (reasons with an end), `lib/drive.ts` (orders, ownership, leases), `lib/alerts.ts`, `lib/chat.ts`, `lib/time.ts`, `lib/keep.ts`, `lib/journal.ts` (a log on disk, read by time) |
 | `starter/` | A small services directory to copy (in English: it is for anyone) |
 | `services/` | The user's: not in git, mounted at `/app/services` in the container |
 
@@ -115,8 +115,14 @@ Rules (the studio draws services from their code, and tests depend on them):
   `ctx.http` requests end by themselves; a stopped `ctx` writes nothing.
 - **Start without settings, secrets or network**: `requires: { settings, secrets }` keeps the
   service idle with the reason. Tests, type generation, dry runs and new installs start everything.
-- **People.** `ctx.notify(text, { to: "owner", buttons, durable })`; alerts that remind and clear:
-  `integrations/lib/alerts.ts`; chat commands and buttons in the spec's `chat`.
+- **People.** `ctx.notify(text, { to: "owner", buttons, durable, per })` (`per`: what only one
+  notifier takes, so one call reaches them all); `ctx.notices.edit`/`delete`/`answer`; alerts that
+  remind and clear, one notice for a family of them (`group`): `integrations/lib/alerts.ts`; chat
+  commands and buttons in the spec's `chat`.
+- **The only disk is a journal.** State, store and timers stay on the broker. What does not fit a
+  retained message and must outlive a restart (a trace, a history) is lines in files by the hour:
+  `integrations/lib/journal.ts`, under `ctx.env("DATA_DIR")`, in memory without one and in a dry
+  run. A test swaps its files: `t.swap(journal, "files", memoryFiles())`.
 - **Foreign MQTT contracts** (another system's `x/cmd` → `x/state`) are kept by the service that
   owns the feature, through `ctx.on("mqtt:x/cmd")` and `ctx.mqtt.publish("x/state", …, { retain:
   true })`, behind a `compatTopics` setting (off by default), so the runtime can shadow the old
@@ -158,8 +164,8 @@ test("the doorbell lights the porch at night, off 5 min later", async () => {
 Also: `harness({ dryRun: true, store, home })`, `t.swap(io, fake)` (undone at the end), `t.net`
 (fake UDP and WebSocket), `t.until(predicate)`, `t.stop`/`t.reload`/`t.meta`/`t.health`,
 `t.mqtt.on(filter, reply)`, `t.http.sequence`/`remove`, `device.silent()`, and a chat stand-in
-that fails, waits and takes presses (`chat.failing()`, `chat.delay(ms)`, `chat.press(data)`,
-`chat.command("/x")`). Every fake records its calls: `chat.of("send")`, `chat.order()`, `chat.since(chat.mark())`.
+that fails (every call, or the ones a function picks: `chat.failing((a) => a.chat === "owner")`),
+waits and takes presses (`chat.delay(ms)`, `chat.press(data)`, `chat.command("/x")`). Every fake records its calls: `chat.of("send")`, `chat.order()`, `chat.since(chat.mark())`.
 
 Test every rule: the behaviour, its edge cases, and the restart case. Test names say what happens,
 in plain words. Debugging a failure: [DEVELOPER.md](DEVELOPER.md#read-a-failing-test).

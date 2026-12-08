@@ -65,6 +65,15 @@ guarantee below is a test with a fake clock and an in-memory broker (`test/unit/
   unless marked `read: true`, UDP, WebSocket, links); a blocked request answers `dryRun: true`.
 - A route's body is refused with 413 before it is read when it is over its `maxBytes`.
 
+**Looking back** (`integrations/trace.test.ts`, `test/unit/ctl.test.ts`)
+- With a data directory the trace outlives `kill -9`, but for its last 5 s: what a durable timer
+  does days later still leads back to the message that armed it. A message the broker sends again
+  at a start is written once. A disk that fails is said in `state.error`; what waited is written
+  when it works again.
+- `ctl backup` writes every service's state and `$store` (settings, durable timers, notices
+  waiting) to one file, for its owner only; `ctl restore` puts them back, and never under a service
+  that runs. Timers that came due meanwhile fire once.
+
 **Broker quirks absorbed** (services never see them): one copy per matching subscription
 (MQTT 5 subscription identifiers), no retained message for a second subscriber (a last-value cache),
 delayed ACKs (`TCP_NODELAY` on both ends: a command round trip under 10 ms).
@@ -79,11 +88,16 @@ or machines without migrating data.
 - **Durability is the broker's autosave.** A runtime crash loses nothing (the broker has it in
   memory), but if the broker or its machine dies hard, changes since the last save are lost.
   Mosquitto's default saves every 1800 s; the compose file uses `autosave_interval 60` (up to a
-  minute lost on a power cut, little disk wear). The dev broker saves on every change.
+  minute lost on a power cut, little disk wear). The dev broker saves on every change. A broker
+  whose data is lost or broken takes the house's settings and timers with it: `ctl backup` writes
+  them to a file from any machine that reaches the broker, and `ctl restore` puts them back
+  ([getting-started.md](getting-started.md#back-up-and-restore)).
 - **Everyone who can read the broker reads everything**, `$store` and settings included; anyone who
   can publish can call commands. Keep secrets out of state (`ctx.secret`), and don't expose the
   broker without users and ACLs. Per-service ACLs are on the roadmap.
-- **Last value only, no history.** A history service would be separate and optional.
+- **Last value only, no history.** The trace keeps the messages of the last days in files beside
+  the broker (`DATA_DIR`): a log that can be thrown away, not a second store. A history of values
+  would be a service of its own on the same helper (`integrations/lib/journal.ts`).
 - **State and `$store` are two messages**, not one atomic write.
 - **Keep payloads small** (KBs): no maps, pictures or recordings.
 
@@ -98,7 +112,6 @@ The plan, in order, with what each item answers: [roadmap.md](roadmap.md).
 
 - **Broker ACLs.** Commands can declare `access: "owner"`, but the broker does not enforce who may
   publish what.
-- **A durable trace.** `trace` keeps the last 5000 messages in memory and explains the latest state.
 - **More contracts.** `notifier`, `chat`, `device` and `light` exist; `climate` and others do not.
 - **Hot reload memory.** Each reload keeps the old module in memory; fine for editing, a process
   restart after very many reloads.

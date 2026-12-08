@@ -129,7 +129,8 @@ ctl describe garden                     # doc, commands, settings, events, state
 ctl state garden [field]                # state; ctl store garden '$settings' for the store
 ctl timers [id]                         # pending timers and schedules
 ctl watch garden --for 30s              # live messages with causes (mqtt:<filter> for raw topics)
-ctl why garden                          # the causes of its state (needs the trace service)
+ctl why garden [--at 03:10]             # the causes of its state, also as it was then (the trace service)
+ctl trace garden --from 03:00 --to 03:10   # what the trace kept of a span of time (default: the last hour)
 ctl health                              # online, errors, failing watchdogs
 ctl stats | tools | types [out]         # a runtime's memory | commands as LLM tools | types
 ctl call garden on minutes=5            # a command (k=v pairs or one JSON object)
@@ -137,6 +138,8 @@ ctl call sun override dark=true         # make it night (dark=null: the real sun
 ctl emit doorbell press                 # an event, as if doorbell emitted it
 ctl pub zigbee2mqtt/garden-light '{"state":"ON"}'   # a raw message; "" --retain clears one
 ctl forget garden                       # clears what a removed service left
+ctl backup [file | -]                   # every service's state and store (settings, timers) in one file
+ctl restore <file | -> [--dry-run]      # puts them back; the runtime stopped (a running service is refused)
 ```
 
 Exit codes: 0 ok; 1 refused or unhealthy; 2 usage error, unknown service, or no broker.

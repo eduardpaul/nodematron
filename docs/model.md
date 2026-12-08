@@ -9,7 +9,7 @@ A service is one file that calls `defineService`. Everything it offers is on MQT
 |---|---|---|
 | `home/<id>/$meta` | yes | What the service is: kind, contracts it provides, commands with typed arguments, events, state types, settings, watchdogs |
 | `home/<id>/state` | yes | Public state. Only the service writes it |
-| `home/<id>/$store` | yes | Private memory: store fields, `$settings`, `$timers` |
+| `home/<id>/$store` | yes | Private memory: store fields, `$settings`, `$timers`, and `$outbox` (notices waiting to be sent again: `notify` with `durable`) |
 | `home/<id>/cmd/<name>` | no | A command (request/response) |
 | `home/<id>/event/<name>` | no | An event |
 | `home/<id>/$status` | yes | `online` / `offline` / `error` |
@@ -17,7 +17,6 @@ A service is one file that calls `defineService`. Everything it offers is on MQT
 | `home/<id>/$wiring` | yes | What it actually listened to, called, emitted and published while running |
 | `home/<id>/$summary` | yes | One line for people about the state, from the spec's `summary` |
 | `home/<id>/$log` | no | The service's own log lines (warnings and errors) |
-| `home/<id>/$outbox` | yes | Notices waiting to be sent again (`notify` with `durable`) |
 | `home/$runtime/<rid>/reload` | yes | What the last hot reload did: which services, which errors |
 | `home/$runtime/<rid>/status` | yes | The runtime's own status (its last will says `offline`) |
 
@@ -139,11 +138,37 @@ for a while and answers its URL; `ctx.url(path, { public })` is an address on th
 
 `ctx.notify(text, { to: "owner" | "house" | chatId, buttons, photo, silent, durable })` reaches
 every notifier that takes that audience and answers where it went; `ctx.notices.edit(sent, { text })`
-and `ctx.notices.delete(sent)` change it later. With `durable`, a notice that fails waits in
-`$outbox` and is tried again, across restarts. `integrations/lib/alerts.ts` tells once, reminds,
-respects quiet hours, tries a refused telling again a minute later (`retryMs`), and says when it is
-over. `home` keeps the house's facts: people, the owner,
-quiet hours, who is at home, shared addresses.
+and `ctx.notices.delete(sent)` change it later, and `ctx.notices.answer(press, text)` answers a
+pressed button through the chat it came from. What only one notifier takes goes in `per`, by its
+service id, so one call still reaches them all: `per: { push: { kind: "alarm", open: "/camera" } }`.
+With `durable`, a notice that fails waits in `$outbox` and is tried again, across restarts (only
+through the notifiers that failed).
+
+`integrations/lib/alerts.ts` tells once, reminds, respects quiet hours, tries a refused telling
+(or reminder) again a minute later (`retryMs`), and says when it is over. Things that can all go
+at once (every battery, the devices of a bridge that fell over) are a `group`: one record of
+alerts, one notice with a title and a line per alert, edited as they come and go. An edit makes no
+sound, so an alert raised more than `freshMs` (10 min) after the notice, and a reminder, replace it
+with a new one. `home` keeps the house's facts: people, the owner, quiet hours, who is at home,
+shared addresses.
+
+## Looking back
+
+The `trace` service (`integrations/trace.ts`) remembers the house's messages with their causes.
+`ctl why porch` follows the last state back to what caused it; `ctl why porch --at 03:10` says how
+it was then; `ctl trace porch --from 03:00 --to 03:10` lists a span of time (its commands `why` and
+`query`).
+
+- A cause is the `x-cause` a message carries. A durable timer keeps the id of what armed it, so
+  what it does days later still leads back there.
+- A device does not say what its report answers. A report that follows an order to the same device
+  (`<topic>/set`, `<topic>/get`) within 10 s is taken as its answer, and marked as a guess.
+- With `DATA_DIR` (the image sets `/app/data`) the messages are also written to files by the hour,
+  every 5 s: the trace outlives a restart and a crash, as far back as its settings `keepDays` (7)
+  and `maxMb` (100) allow. Without it, or in a dry run, it keeps the last 5,000 in memory.
+- `integrations/lib/journal.ts` is the helper underneath (append, read by time, prune): for a
+  service of your own that keeps a history. A test swaps its files:
+  `t.swap(journal, "files", memoryFiles())`.
 
 ## Devices a service provides
 

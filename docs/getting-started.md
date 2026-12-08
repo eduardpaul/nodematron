@@ -178,11 +178,16 @@ docker compose restart nodematron
 ## Add integrations and npm packages
 
 A built-in runs from a one-line re-export. The starter has `sun`, `home` and `z2m`; add `trace` for
-`ctl why`:
+`ctl why` and `ctl trace`:
 
 ```sh
 echo 'export { default } from "nodematron/integrations/trace.ts";' > services/trace.ts
+docker compose exec nodematron ctl why garden --at 03:10        # why it was as it was at 3:10
+docker compose exec nodematron ctl trace garden --from 03:00    # what happened since
 ```
+
+The trace keeps a week of the house's messages in the `nodematron-data` volume (its settings
+`keepDays` and `maxMb`); nothing else is there, and it can be thrown away.
 
 Anything else (a chat, a TV, a weather API) is a service of your own, or one an npm package
 exports, run through the same one-line re-export. Packages:
@@ -211,6 +216,31 @@ ENV INSTALL=0 WATCH=0
 `docker build -t my-automations services`, then use that `image:` in `compose.yml`, without
 `build:`, the `./services` mount and `WATCH`.
 
+## Back up and restore
+
+State, settings and durable timers live in the broker's retained messages (the `mosquitto-data`
+volume). `ctl backup` writes every service's to one JSON file, while the house runs:
+
+```sh
+docker compose exec -T nodematron ctl backup - > house.backup.json   # e.g. nightly, from cron
+chmod 600 house.backup.json                                         # settings, chat ids, addresses
+```
+
+To put it back (a broker that lost its data, a move to another machine), stop the runtime first: a
+service that runs keeps its store in memory and would overwrite what is restored, so `restore`
+refuses it.
+
+```sh
+docker compose stop nodematron
+docker compose run --rm -T nodematron ctl restore - --dry-run < house.backup.json   # what would change
+docker compose run --rm -T nodematron ctl restore - < house.backup.json
+docker compose start nodematron
+```
+
+Services come back with what the file has; timers that came due meanwhile fire once. `--only a,b`
+restores some services. Secrets are not in it (they are files in `./secrets`), nor your code
+(`./services`): back those up as files.
+
 ## Update
 
 ```sh
@@ -220,6 +250,7 @@ docker compose run --rm nodematron test services/    # your tests on the new ver
 docker compose run --rm nodematron check             # and your types
 ```
 
+What each version changed, and what to check before an upgrade: [CHANGELOG.md](../CHANGELOG.md).
 `services/`, `secrets/`, `compose.yml` and `.env` are not in the repo, so `git pull` never conflicts
 with them. Services come back with their state, settings and timers from the broker.
 

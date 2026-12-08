@@ -12,5 +12,7 @@
    (`example.com`, `tv.local`). Never run development against a real broker or real devices: use
    the harness or `npm run broker`.
 
-Releases: pushing a `v*` tag runs `.github/workflows/release.yml`, which publishes
+Releases: set `version` in `package.json` (and `package-lock.json`), move what is under
+"Unreleased" in [CHANGELOG.md](CHANGELOG.md) under the version with its date, and push the tag
+`v<version>`. The tag runs `.github/workflows/release.yml`, which publishes
 `ghcr.io/<owner>/nodematron:<version>` and `:<version>-slim` for amd64 and arm64.

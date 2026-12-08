@@ -7,7 +7,8 @@ would rather write their automations as code than wire them as flows.
   state, commands with typed arguments, events and a self-description (`$meta`), all on MQTT, so
   anything on the broker can discover and use it.
 - **MQTT is the only store.** State, private memory, settings and durable timers are retained
-  messages. No database; the container keeps nothing.
+  messages. No database: `ctl backup` writes them all to one file, and the only thing on disk is
+  the optional trace of the last days, which can be thrown away.
 - **Tested like code.** An in-memory harness with a fake clock runs "5 minutes after the doorbell,
   at night" in milliseconds, restarts included.
 - **A studio that draws the code.** The web studio reads your services and shows what triggers what,
@@ -90,9 +91,9 @@ The day-to-day loop (one test, a failure, live runs, `ctl`, debugging): [DEVELOP
 | Directory | |
 |---|---|
 | `runtime/` | The runtime, the service API (`host.ts`) and the test harness (`testing.ts`) |
-| `integrations/` | Built-in services: `z2m` (Zigbee2MQTT devices as `device/<name>`), `sun`, `home`, `trace`; helpers in `lib/` (`holds.ts`, `turns.ts`) |
+| `integrations/` | Built-in services: `z2m` (Zigbee2MQTT devices as `device/<name>`), `sun`, `home`, `trace`; helpers in `lib/` (holds, driving devices, alerts, chat routing, times, bounded collections, a journal on disk) |
 | `studio/` | The web studio |
-| `tools/` | `ctl`, `gen-types`, `setup.sh`, `dev.sh` |
+| `tools/` | `ctl` (also backup and restore), `check`, `gen-types`, `setup.sh`, `dev.sh` |
 | `starter/` | A small services directory to start yours from |
 | `services/` | Yours: not in git, mounted at `/app/services` in the container |
 | `docker/`, `Dockerfile`, `docker-compose.example.yml`, `deploy/` | The image, a compose file with mosquitto, a systemd unit |
@@ -104,30 +105,33 @@ services directory, or install them as npm packages and re-export them in one li
 ## Roadmap
 
 In full, with what each item was seen to cost in real use: [docs/roadmap.md](docs/roadmap.md).
+What each release changed: [CHANGELOG.md](CHANGELOG.md).
 
 **Done**
-- Runtime: services with retained state and store, durable timers, cron schedules, settings,
-  secrets, watchdogs, hot reload, dry run, several runtimes on one broker.
-- Test harness: in-memory broker, fake clock, fake HTTP and devices, restarts, timelines with causes.
-- Studio (code as the model), `ctl`, generated types (`gen-types`).
-- Docker image (full and slim, amd64 and arm64; the release workflow publishes it on a `v*` tag).
-- Built-ins `sun`, `home`, `trace`, `z2m`; helpers `holds` and `turns`.
+- Runtime: services with retained state and store, durable timers, cron schedules, settings (live
+  ones too), secrets, watchdogs, dry run, several runtimes on one broker; hot reload that
+  type-checks first and reloads only what a changed helper touches.
+- The service kit in `ctx`: memory per instance, work outside the turn, supervised loops and links,
+  transports, typed helpers; orders that are confirmed and retried, ownership and leases beside
+  `holds`.
+- People: notices to an audience through several notifiers, alerts (also one notice for a group),
+  chat commands and buttons declared in the spec, contracts checked at start, `$meta` that tells
+  surfaces and LLM tools what a command is for.
+- Test harness: in-memory broker, fake clock, fake HTTP, devices, chats and transports, restarts,
+  a real dry run, timelines with causes.
+- Looking back: a trace that outlives a restart and answers by time (`ctl why --at`, `ctl trace`);
+  `ctl backup` and `ctl restore` for every service's state, settings and timers.
+- Studio (code as the model), `ctl`, generated types, one `check` command for a services directory.
+- Docker image (full and slim, amd64 and arm64), published on GHCR by a `v*` tag.
+- Built-ins `sun`, `home`, `trace`, `z2m`.
 
 **Next**
-- Change a running house safely: a changed helper reloads only the services that import it, a file
-  is type-checked before it is reloaded, settings apply without a restart.
-- The service kit: memory per instance, work outside the turn, supervised loops and typed helpers
-  in `ctx`, instead of the same code in every service.
-- Links to devices: required settings and secrets, transports through `ctx`, one lifecycle, a
-  `device` contract.
-- Driving things: orders that are confirmed and retried, ownership, leases, beside `holds`.
-- People: notices with an audience and several targets, chat commands and buttons declared in the
-  spec, contracts written once, `$meta` that tells surfaces and LLM tools what a command is for.
-- The test harness: transports swapped safely, a real dry run, typed results.
-- One `check` command for a services directory; a tagged release with the image on GHCR.
+- The last hand-made transports of the first house on `ctx` (miIO, a clip feed).
+- The language of what people read: one table of texts per service that a directory can override.
 
 **Later**
 - Integrations as npm packages, installable into a services directory like Node-RED nodes
   (Telegram, HomeKit, webOS…).
-- Per-service broker ACLs, a durable trace, a history service.
+- Per-service broker ACLs and `access` enforced by the runtime, a store that is private, a history
+  service.
 - A client app or panel that builds its UI from `$meta`; a docs site.
