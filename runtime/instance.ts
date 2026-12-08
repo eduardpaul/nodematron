@@ -1343,6 +1343,7 @@ export class Instance {
       running = false,
       ended = false,
       asked = false,
+      notBefore = 0,
       last: any;
     const every = () =>
       Math.max(0, typeof o.every === "function" ? o.every(last) : (o.every as number));
@@ -1378,17 +1379,31 @@ export class Instance {
         failures = 0;
         error = null;
         if (o.beat) this.beat(o.beat);
-      } catch (e) {
+      } catch (e: any) {
         if (ended || this.stopped) return;
         failures++;
         const text = errorText(e);
         if (text !== error) this.log.warn(`loop ${name}: ${text}`);
         else this.log.debug(`loop ${name}: ${text} (${failures} in a row)`);
         error = text;
+        // the other side says how long to wait (a Retry-After, a 409): at least that
+        notBefore = typeof e?.retryAfterMs === "number" ? Date.now() + e.retryAfterMs : 0;
+        if (o.beat && o.beatAlways) this.beat(o.beat);
+        if (o.failed) {
+          const n = failures;
+          await this.enqueue(async () => {
+            try {
+              await o.failed!(text, n);
+            } catch (e2) {
+              this.log.error(`loop ${name} failed():`, e2);
+            }
+          }, `loop ${name} failed`);
+        }
       } finally {
         running = false;
         if (!ended && !this.stopped) {
-          plan(asked ? 0 : failures ? backoff() : every());
+          const wait = failures ? Math.max(backoff(), notBefore - Date.now()) : every();
+          plan(asked ? Math.max(0, notBefore - Date.now()) : wait);
           asked = false;
         }
       }

@@ -1494,6 +1494,47 @@ test("background, sleep and signal: work outside the turn comes back in it; a st
   assert.ok(log.includes("slept false true"), log.join("; "));
 });
 
+test("ctx.loop: failed() says the error in a turn, beatAlways keeps the watchdog quiet while it backs off, retryAfterMs is honoured", async () => {
+  const t = await harness();
+  const starts: number[] = [];
+  let mode: "ok" | "fail" | "busy" = "fail";
+  await t.start(
+    defineService({
+      id: "poller",
+      state: { error: null as string | null },
+      watchdogs: { poll: { doc: "", staleMs: 90_000 } },
+      setup(ctx) {
+        ctx.loop("poll", {
+          every: 10_000,
+          backoff: { min: 1000, max: 8000 },
+          beat: "poll",
+          beatAlways: true,
+          work: () => {
+            starts.push(Date.now());
+            if (mode === "fail") throw new Error("down");
+            if (mode === "busy") throw Object.assign(new Error("busy"), { retryAfterMs: 60_000 });
+            return 1;
+          },
+          run: () => ctx.setState({ error: null }),
+          failed: (error, n) => ctx.setState({ error: `${error} (${n})` }),
+        });
+      },
+    }),
+  );
+  assert.equal(t.state("poller").error, "down (1)");
+  await t.advance("2m"); // failing all along: backing off to 8 s, beating each round
+  assert.equal(t.events("poller", "watchdog").length, 0);
+  assert.match(t.state("poller").error, /^down \(\d+\)$/);
+  mode = "busy";
+  await t.advance("8s");
+  const at = starts.at(-1)!;
+  await t.advance("50s");
+  assert.equal(starts.at(-1), at, "waits the 60 s it was told");
+  mode = "ok";
+  await t.advance("11s");
+  assert.equal(t.state("poller").error, null);
+});
+
 test("ctx.loop: one round at a time, work outside the turn, backoff on failure, now() on demand, ends with the service", async () => {
   const t = await harness();
   let rounds = 0,

@@ -211,6 +211,13 @@ export type LoopOptions<T = any> = {
   backoff?: { min?: number; max?: number } | false;
   /** A watchdog (declared in `watchdogs` with staleMs) to beat after each good round. */
   beat?: string;
+  /** Beat after every round, failed ones too: a loop that keeps trying (and backing off) is alive;
+   * only one that stopped running trips the watchdog. */
+  beatAlways?: boolean;
+  /** In the service's turn, after a failed round (the error's text, failures in a row): say it in
+   * the state. An error thrown with `retryAfterMs` (a Retry-After, a 409) makes the next round wait
+   * at least that long. */
+  failed?: (error: string, failures: number) => any;
   /** First round at once (default), or after `every`. */
   now?: boolean;
 };
