@@ -1010,6 +1010,63 @@ test("provideAll: a list of children; one that fails is reported and tried again
   assert.equal(t.retained("home/dev/a/$status"), undefined, "a will ended cleanly: no offline");
 });
 
+test("provide refuses an id that already runs; provideAll starts again a child whose description changed", async () => {
+  const t = await harness();
+  const starts: string[] = [];
+  const cam = (title: string) =>
+    defineService({ id: "cam/a", title, state: {}, setup: () => void starts.push(title) });
+  await t.start(defineService({ id: "cam/a", title: "loose", state: {} }));
+  let error = "";
+  await t.start(
+    defineService({
+      id: "cams",
+      state: {},
+      commands: {
+        list: {
+          doc: "",
+          args: { title: { type: "string", required: true } },
+          run: async (ctx, { title }) => {
+            const r = await ctx.provideAll([cam(title)]);
+            error = r.failed[0]?.error ?? "";
+          },
+        },
+      },
+    }),
+  );
+  await t.call("cams", "list", { title: "A" });
+  assert.match(error, /already runs here/);
+  await t.stop("cam/a");
+  await t.call("cams", "list", { title: "A" });
+  await t.call("cams", "list", { title: "A" });
+  assert.deepEqual(starts, ["A"], "the same description: left running");
+  await t.call("cams", "list", { title: "B" });
+  assert.deepEqual(starts, ["A", "B"]);
+  assert.equal(t.meta("cam/a").title, "B");
+  assert.equal(t.retained("home/cam/a/$status"), "online");
+});
+
+test("ctx.loop: in(ms) moves the next round, earlier or later", async () => {
+  const t = await harness();
+  const rounds: number[] = [];
+  const t0 = Date.now();
+  let handle: any;
+  await t.start(
+    defineService({
+      id: "l",
+      state: {},
+      setup(ctx) {
+        handle = ctx.loop("p", { every: 60_000, work: () => void rounds.push(Date.now() - t0) });
+      },
+      commands: { soon: { doc: "", run: () => handle.in(5000) } },
+    }),
+  );
+  await t.call("l", "soon");
+  await t.advance("6s");
+  assert.deepEqual(rounds, [0, 5000]);
+  await t.advance("60s");
+  assert.deepEqual(rounds, [0, 5000, 65000]);
+});
+
 test("a crash (kill -9) runs no cleanup; onStop after the stop runs at once", async () => {
   const t = await harness();
   const ran = [] as string[];
@@ -1912,6 +1969,55 @@ test("udp and ws from ctx: faked in tests, closed on stop, silent in a dry run",
   );
   await d.call("dry", "go");
   assert.equal(d.net.udps[0].sent.length, 0, "a dry run sends nothing");
+});
+
+test("ctx.link: now() tries at once after a wake-up; quiet failures are no warnings; only connected written", async () => {
+  const t = await harness();
+  let on = false;
+  const tries: number[] = [];
+  const t0 = Date.now();
+  let link: any;
+  await t.start(
+    defineService({
+      id: "tv",
+      state: { connected: false, note: "mine" },
+      setup(ctx) {
+        link = ctx.link("tv", {
+          connect: async () => {
+            tries.push(Date.now() - t0);
+            if (!on) throw new Error("off");
+            return {};
+          },
+          backoff: { min: 5000, max: 300_000 },
+          quiet: (e) => e === "off",
+          state: { error: false },
+        });
+      },
+      commands: {
+        wake: {
+          doc: "",
+          run: () => {
+            on = true;
+            link.now();
+          },
+        },
+      },
+    }),
+  );
+  await t.advance("10m");
+  const n = tries.length;
+  assert.ok(n < 12, `backs off to 5 min: ${n} tries`);
+  assert.ok(
+    !t.logs.some(
+      (l: any) => String(l.text ?? l).includes("WARN") && String(l.text ?? l).includes("tv: off"),
+    ),
+    "an off TV is no warning",
+  );
+  assert.equal(t.state("tv").connected, false);
+  assert.equal(t.state("tv").error, undefined, "error is not written");
+  await t.call("tv", "wake");
+  assert.equal(tries.length, n + 1, "tried at once");
+  assert.equal(t.state("tv").connected, true);
 });
 
 test("ctx.link: connects, says an error once, backs off, keeps connected/error in state, closes on stop", async () => {

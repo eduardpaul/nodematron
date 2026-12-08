@@ -224,6 +224,9 @@ export type LoopOptions<T = any> = {
 export type LoopHandle = {
   /** The next round now (or right after the one running): a refresh asked for. */
   now(): void;
+  /** The next round in `ms` instead of when it was planned (earlier or later); while a round
+   * runs, the plan after it stands. */
+  in(ms: number): void;
   stop(): void;
   /** Failed rounds in a row. */
   readonly failures: number;
@@ -253,8 +256,11 @@ export type LinkOptions<C = any> = {
   up?: (conn: C) => any;
   down?: (reason: string) => any;
   /** Writes `connected` and `error` into the state (default true; false: neither; or other
-   * field names). */
-  state?: boolean | { connected?: string; error?: string };
+   * field names, false for one it does not write). */
+  state?: boolean | { connected?: string | false; error?: string | false };
+  /** Failures that are expected (a TV that is off): logged quietly, not as warnings. True for
+   * all, or a test of the error's text. */
+  quiet?: boolean | ((error: string) => boolean);
 };
 export type Link<C = any> = {
   readonly current: C | null;
@@ -264,6 +270,8 @@ export type Link<C = any> = {
   require(): C;
   /** It dropped: close it and connect again (with backoff). */
   drop(reason?: string): void;
+  /** Down and waiting to try again (a device just woken up): try at once, backoff afresh. */
+  now(): void;
 };
 
 /** One sent notice: where it went (plain data: keep it in the store to edit it later). */

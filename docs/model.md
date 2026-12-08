@@ -106,7 +106,7 @@ into a turn of its own:
 | `ctx.background(work, then)` | `work` outside the turn; `then` gets `{ ok, value }` or `{ ok: false, error }` in a turn, not if the service stopped |
 | `ctx.sleep(ms)` | a pause outside the turn; `false` if the service stopped |
 | `ctx.loop(name, { every, work, run, backoff, beat, failed })` | a poll loop: rounds never overlap, `work` outside the turn, `run` in it, `failed(error, n)` in it after a failure, backoff (at least an error's `retryAfterMs`), a watchdog beat (`beatAlways`: failed rounds too), `.now()` to refresh |
-| `ctx.link(name, { connect, watch, check, close, up, down })` | a connection kept up: reconnect with backoff, `connected` and `error` in state, closed politely on stop, down in a dry run |
+| `ctx.link(name, { connect, watch, check, close, up, down, quiet })` | a connection kept up: reconnect with backoff (`.now()` tries at once, after a wake-up), `connected` and `error` in state, expected failures (`quiet`) logged without warnings, closed politely on stop, down in a dry run |
 | `ctx.until(id, predicate, ms)` | waits for another service's state, without holding the turn |
 | `ctx.signal`, `ctx.alive` | an `AbortSignal` and a flag for the service's end |
 | `ctx.udp()`, `ctx.ws(url)`, `ctx.http.request(url, { as: "stream", insecure })` | transports the runtime closes on stop, blocks in a dry run, and the harness fakes (`t.net`) |
@@ -149,7 +149,9 @@ quiet hours, who is at home, shared addresses.
 `ctx.provideAll(specs)` takes the whole list (a bridge's devices, a setting with one entry per
 camera): new children start, running ones stay, the ones no longer listed (also from before a
 restart) stop being advertised, and one that fails is reported and tried again by the next call.
-`ctx.unprovide(id)` stops one for good. A second device of a kind is one more entry in a list.
+`ctx.unprovide(id)` stops one for good. An id that already runs is not provided twice, and a child
+whose description changed (a title) starts again. A second device of a kind is one more entry in a
+list.
 
 ## Contracts
 

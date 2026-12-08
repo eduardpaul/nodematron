@@ -45,6 +45,8 @@ const MAX_DELAY = 2 ** 31 - 1;
 const PENDING = Symbol("pending");
 const T = (root: string, id: string, rest: string) => `${root}/${id}/${rest}`;
 const OUTBOX = "$outbox";
+/** A spec's description as text (its functions left out): to tell whether a child changed. */
+const specText = (spec: ServiceSpec) => JSON.stringify(spec);
 const empty = (v: any) =>
   v === null ||
   v === undefined ||
@@ -813,12 +815,13 @@ export class Instance {
 
   /** Stops a child it provided and stops advertising it ($meta, $status cleared, its will ended);
    * its state and $store stay. Also for a child of an earlier run that is not running now. */
-  async dropChild(id: string) {
+  async dropChild(id: string, o: { keepAdvertised?: boolean } = {}) {
     const i = this.children.findIndex((c) => c.id === id);
     if (i >= 0) {
       const [child] = this.children.splice(i, 1);
       await child.stop();
       if (this.host.instances.get(id) === child) this.host.instances.delete(id);
+      if (o.keepAdvertised) return; // started again at once
     } else if (this.host.instances.get(id)) return; // someone else's service now: not ours to clear
     this.host.endWill(id);
     for (const t of ["$meta", "$status"])
@@ -1418,6 +1421,9 @@ export class Instance {
         if (running) asked = true;
         else plan(0);
       },
+      in(ms: number) {
+        if (!running) plan(Math.max(0, ms));
+      },
       stop() {
         ended = true;
         clearTimeout(timer);
@@ -1433,29 +1439,36 @@ export class Instance {
 
   private link<C>(name: string, o: LinkOptions<C>): import("./host.ts").Link<C> {
     const self = this;
-    const fields =
-      o.state === false
-        ? null
-        : {
-            connected: (typeof o.state === "object" && o.state.connected) || "connected",
-            error: (typeof o.state === "object" && o.state.error) || "error",
-          };
+    // the state fields it writes: a name, or none (false); `state: false` writes neither
+    const field = (k: "connected" | "error") => {
+      if (o.state === false) return null;
+      const v = typeof o.state === "object" ? o.state[k] : undefined;
+      return v === false ? null : v || k;
+    };
+    const fields = { connected: field("connected"), error: field("error") };
     let conn: C | null = null,
       error: string | null = null,
       failures = 0,
       timer: any,
       checkTimer: any,
       ended = false,
-      epoch = 0;
+      epoch = 0,
+      connecting = false;
     const show = (connected: boolean, err: string | null) => {
-      if (!fields || self.stopped) return;
+      if (self.stopped) return;
       const patch: any = {};
-      if (self.state[fields.connected] !== connected) patch[fields.connected] = connected;
-      if ((self.state[fields.error] ?? null) !== err) patch[fields.error] = err;
+      if (fields.connected && self.state[fields.connected] !== connected)
+        patch[fields.connected] = connected;
+      if (fields.error && (self.state[fields.error] ?? null) !== err) patch[fields.error] = err;
       if (Object.keys(patch).length) self.ctx.setState(patch);
     };
+    const expected = (text: string) =>
+      typeof o.quiet === "function" ? !!o.quiet(text) : !!o.quiet;
     const say = (text: string) => {
-      if (text !== error) self.log.warn(`${name}: ${text}`);
+      if (text !== error) {
+        if (expected(text)) self.log.debug(`${name}: ${text}`);
+        else self.log.warn(`${name}: ${text}`);
+      }
       error = text;
     };
     const close = async (c: C) => {
@@ -1518,6 +1531,7 @@ export class Instance {
       const signal = AbortSignal.any([ac.signal, self.abort.signal]);
       const limit = o.timeoutMs ?? 15000;
       let t: any;
+      connecting = true;
       try {
         const c = (await Promise.race([
           o.connect(signal),
@@ -1527,7 +1541,9 @@ export class Instance {
               rej(new Error(`no connection in ${limit / 1000} s`));
             }, limit);
           }),
-        ])) as C;
+        ]).finally(() => {
+          connecting = false;
+        })) as C;
         clearTimeout(t);
         if (ended || self.stopped) {
           await close(c);
@@ -1555,7 +1571,7 @@ export class Instance {
       }
     }
     // retained from a crash: not connected until it is
-    show(false, self.state[fields?.error ?? "error"] ?? null);
+    show(false, fields.error ? (self.state[fields.error] ?? null) : null);
     this.disposers.push(async () => {
       ended = true;
       clearTimeout(timer);
@@ -1563,7 +1579,7 @@ export class Instance {
       const c = conn;
       conn = null;
       epoch++;
-      if (fields) Object.assign(self.state, { [fields.connected]: false });
+      if (fields.connected) Object.assign(self.state, { [fields.connected]: false });
       if (c) await close(c);
     });
     plan(0);
@@ -1587,6 +1603,12 @@ export class Instance {
       },
       drop(reason = "dropped") {
         dropped(reason);
+      },
+      now() {
+        // down and waiting for its next try (a device just woken): try at once, backoff afresh
+        if (conn || connecting || ended || self.stopped) return;
+        failures = 0;
+        plan(0);
       },
     };
   }
@@ -1999,6 +2021,10 @@ export class Instance {
       },
       async provide(spec: ServiceSpec) {
         if (self.stopped) throw stoppedError(`provide ${spec.id}`);
+        // one service per id: a second copy would fight the first over its device
+        const running = host.instances.get(spec.id);
+        if (running && !running.stopped)
+          throw new Error(`${spec.id} already runs here: it is not provided twice`);
         const child = new Instance(host, spec, self.version);
         self.children.push(child);
         host.instances.set(spec.id, child);
@@ -2025,7 +2051,10 @@ export class Instance {
         for (const id of before) if (!want.has(id)) await self.dropChild(id);
         const failed: { id: string; error: string }[] = [];
         for (const spec of specs) {
-          if (self.children.some((c) => c.id === spec.id && !c.stopped)) continue;
+          const running = self.children.find((c) => c.id === spec.id && !c.stopped);
+          // a child whose description changed (a title, a setting's default) starts again
+          if (running && specText(running.spec) === specText(spec)) continue;
+          if (running) await self.dropChild(spec.id, { keepAdvertised: true });
           try {
             await ctx.provide(spec);
           } catch (e) {
