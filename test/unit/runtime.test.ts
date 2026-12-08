@@ -1083,6 +1083,33 @@ test("ctx.loop: in(ms) moves the next round, earlier or later", async () => {
   assert.deepEqual(rounds, [0, 5000, 65000]);
 });
 
+test("onSettings with live and restart-needing settings: ctx.restart() for the latter", async () => {
+  const t = await harness();
+  let starts = 0;
+  await t.start(
+    defineService({
+      id: "mixed",
+      state: {},
+      settings: {
+        minutes: { type: "number", default: 5, live: true, doc: "" },
+        host: { type: "string", default: "a", doc: "" },
+      },
+      setup() {
+        starts++;
+      },
+      onSettings(ctx, changed) {
+        if (changed.includes("host")) ctx.restart();
+      },
+    }),
+  );
+  await t.settings("mixed", { minutes: 7 });
+  assert.equal(starts, 1);
+  await t.settings("mixed", { host: "b" });
+  await t.advance("100ms");
+  assert.equal(starts, 2);
+  assert.equal(t.instance("mixed").settings.host, "b");
+});
+
 test("t.call can call as another service: the command sees meta.from", async () => {
   const t = await harness();
   await t.start(

@@ -56,7 +56,8 @@ with a default and a doc, and read as `ctx.settings`. The runtime adds a `settin
 `ctl call x settings k=v`, a chat), keeps values in `$store.$settings`, validates them, and restarts
 the service when one changes (or calls `onSettings`). A setting marked `live: true` changes
 `ctx.settings` in place, with no restart: tuning (durations, thresholds) belongs there, not in a
-`config` command over the store. Formats `time` ("HH:MM"), `datetime` and `url` (normalised), and a
+`config` command over the store. A service with `onSettings` handles every change itself; for a
+setting that needs a fresh start beside live ones, it calls `ctx.restart()`. Formats `time` ("HH:MM"), `datetime` and `url` (normalised), and a
 `pattern`, are checked; `validateSettings(settings)` refuses a combination with a reason; a setting
 with `fromHome` falls back to the house's value in `home`. `null` puts back the default;
 `SETTINGS_FILE` seeds settings nobody has set yet.
@@ -140,7 +141,8 @@ for a while and answers its URL; `ctx.url(path, { public })` is an address on th
 every notifier that takes that audience and answers where it went; `ctx.notices.edit(sent, { text })`
 and `ctx.notices.delete(sent)` change it later. With `durable`, a notice that fails waits in
 `$outbox` and is tried again, across restarts. `integrations/lib/alerts.ts` tells once, reminds,
-respects quiet hours, and says when it is over. `home` keeps the house's facts: people, the owner,
+respects quiet hours, tries a refused telling again a minute later (`retryMs`), and says when it is
+over. `home` keeps the house's facts: people, the owner,
 quiet hours, who is at home, shared addresses.
 
 ## Devices a service provides

@@ -239,6 +239,9 @@ export default defineService({
     ctx.latest("sun");
     ctx.udp().send("x", 1, "192.0.2.1");
     if (ctx.alive && !ctx.signal.aborted) ctx.beat("x");
+    ctx.provideAll([]);
+    ctx.unprovide("device/x");
+    ctx.restart();
     ctx.onStop(() => {});
   },
 });`,

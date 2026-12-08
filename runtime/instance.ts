@@ -2095,6 +2095,9 @@ export class Instance {
         return self.settings;
       },
       beat: (name: string) => self.beat(name),
+      restart: () => {
+        if (!self.stopped) setTimeout(() => host.restart(self.id), 0); // after this turn
+      },
       onStop: (fn: () => void | Promise<void>) => {
         if (self.stopped) {
           Promise.resolve()

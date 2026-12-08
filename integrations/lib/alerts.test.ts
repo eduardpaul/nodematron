@@ -81,3 +81,19 @@ test("in quiet hours an alert waits for their end; one that clears before it was
     "told when the quiet hours end; B was never told, nor over",
   );
 });
+
+test("an alert the notifier refused is tried again a minute later, not at once", async () => {
+  const t = await harness();
+  const chat = await t.notifier();
+  chat.failing();
+  await t.start(monitor({ notify: { to: "owner" } }));
+  await t.call("monitor", "raise", { key: "bat", text: "Porch battery 5 %" });
+  const tries = () => chat.calls.filter((c) => c.command === "send").length;
+  assert.equal(tries(), 1);
+  await t.advance("30s");
+  assert.equal(tries(), 1, "no loop of retries");
+  chat.failing(false);
+  await t.advance("31s");
+  assert.equal(tries(), 2);
+  assert.equal(t.store("monitor").alerts.bat.toldAt !== null, true);
+});

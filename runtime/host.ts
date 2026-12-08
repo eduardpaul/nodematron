@@ -434,6 +434,9 @@ export interface Ctx<
    * owner or the house. Answers where it went (keep it to edit it); throws only when every
    * notifier failed and it is not `durable`. */
   notify(text: string, opts?: NotifyOptions): Promise<Sent>;
+  /** Starts this service again once the current turn is over: from `onSettings`, for a setting
+   * that needs it beside live ones. */
+  restart(): void;
   /** Starts a child service (an integration's devices): stopped with its parent. */
   provide(spec: ServiceSpec): Promise<void>;
   /** Stops a child it provided, for good: no longer advertised ($meta and $status cleared). */

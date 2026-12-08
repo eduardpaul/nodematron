@@ -412,6 +412,9 @@ export const CTX: Record<string, CtxMember> = {
     describe: () => ({ target: "blob", label: "📎 a file by URL" }),
   },
   beat: { role: "info", kind: "beat" },
+  restart: { role: "info", kind: "restart" },
+  provideAll: { role: "info", kind: "provide" }, // children from a list: drawn when they run
+  unprovide: { role: "info", kind: "provide" },
   onStop: { role: "info", kind: "onStop" },
   settings: { role: "info", kind: "settings" },
   "notices.edit": {

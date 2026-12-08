@@ -17,6 +17,8 @@ export type Alert = {
   toldAt: number | null;
   reminders: number;
   acked: boolean;
+  /** When telling it last failed (the notifier was down): tried again retryMs later. */
+  failedAt?: number;
 };
 export type Alerts = Record<string, Alert>;
 export type AlertOptions = {
@@ -32,6 +34,8 @@ export type AlertOptions = {
   over?: (text: string) => string;
   /** The text of a reminder (default "Still: <text>"). */
   reminder?: (text: string) => string;
+  /** After a failed telling, try again this much later (default 1 min). */
+  retryMs?: number;
 };
 
 const quietNow = (o: AlertOptions, now: number) =>
@@ -71,6 +75,7 @@ export async function raise(
     alerts[key].toldAt = Date.now();
     return true;
   }
+  alerts[key].failedAt = Date.now();
   return false;
 }
 
@@ -101,7 +106,7 @@ export function nextDue(alerts: Alerts, o: AlertOptions = {}, now = Date.now()):
     if (next === null || t < next) next = t;
   };
   for (const a of Object.values(alerts)) {
-    if (a.toldAt === null) at(now);
+    if (a.toldAt === null) at(Math.max(now, (a.failedAt ?? 0) + (o.retryMs ?? 60_000)));
     else if (!a.acked && o.remindMs && a.reminders < (o.maxReminders ?? 3))
       at(a.toldAt + o.remindMs);
   }
@@ -116,10 +121,12 @@ export async function tick(ctx: Ctx, alerts: Alerts, o: AlertOptions = {}): Prom
   let told = 0;
   for (const a of Object.values(alerts)) {
     if (a.toldAt === null) {
+      if (now < (a.failedAt ?? 0) + (o.retryMs ?? 60_000)) continue; // failed a moment ago
       if (await tell(ctx, a.text, o)) {
         a.toldAt = Date.now();
+        delete a.failedAt;
         told++;
-      }
+      } else a.failedAt = Date.now();
     } else if (
       !a.acked &&
       o.remindMs &&
