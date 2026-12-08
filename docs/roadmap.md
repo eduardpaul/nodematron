@@ -29,7 +29,8 @@ automation (1,096 lines) is rules; the rest is plumbing the framework could carr
   secrets, watchdogs, hot reload, dry run, several runtimes on one broker.
 - Test harness: in-memory broker, fake clock, fake HTTP and devices, restarts, timelines with causes.
 - Studio (code as the model), `ctl`, generated types (`gen-types`).
-- Docker image (full and slim, amd64 and arm64; the release workflow publishes it on a `v*` tag).
+- Docker image (full and slim, amd64 and arm64), published on GHCR by the release workflow on a
+  `v*` tag: `v1.0.0` is `ghcr.io/<owner>/nodematron:1.0.0` (and `-slim`, `latest`, `slim`).
 - Built-ins `sun`, `home`, `trace`, `z2m`; helpers `holds` and `turns`.
 
 ### From the December review
@@ -109,7 +110,6 @@ with a test, and it runs in production on this version.
 
 | What | Done when |
 |---|---|
-| **A tagged release with the image on GHCR.** The workflow exists; tagging is the owner's call. | `v0.2.0` is published. |
 | **What `ctx.notify` still lacks.** One target's extras (push's `kind`, `open`) make a caller send to each target on its own; a button's answer is still a call to the notifier. | A notice to every target is one call; `ctx.notices.answer`. |
 | **Alerts in groups.** One alert per device floods a chat when a whole family of devices goes. | `lib/alerts.ts` sends one notice for a group and edits it. |
 | **The last hand-made transports.** miIO on raw `dgram`, go2rtc's clip feed outside `ctx.link`. | miIO on `ctx.udp`; the feed is a link. |
@@ -170,3 +170,5 @@ Looked at, and left where it is.
    table of texts per service that a services directory can override.
 2. **Which package first.** Recommended: Telegram, because the harness and the dry run already depend
    on its contract.
+3. **When to release what is on `main` since `v1.0.0`.** It adds to the API, and `provide` now
+   refuses an id that is already running. Recommended: `v1.1.0`, with that change in the notes.
