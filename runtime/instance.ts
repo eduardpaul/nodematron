@@ -518,6 +518,7 @@ export class Instance {
 
   setStatus(s: Status) {
     this.status = s;
+    this.host.holdWill(this.id);
     this.bus.publish(T(this.root, this.id, "$status"), s, { retain: true, src: this.id });
   }
 

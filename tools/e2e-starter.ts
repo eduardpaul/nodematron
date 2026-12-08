@@ -95,6 +95,10 @@ try {
     (m) => m.payload?.state === "ON",
   );
   check("its state carried over", !!kept);
+  // a kill -9: no clean stop, so only the broker can say it (each service's last will)
+  rt.child.kill("SIGKILL");
+  const dead = await waitFor(bus, `${ROOT}/garden/$status`, (m) => m.text === "offline", 10000);
+  check("killed (kill -9), its services read offline", !!dead);
   code = done();
 } finally {
   await rt.stop();

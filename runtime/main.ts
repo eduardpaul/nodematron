@@ -16,6 +16,8 @@
 //   SERVICES=a,b     only these service files;  SERVICES_SKIP=a,b  all but these
 //   HTTP_PORT (8780; 0 = none), HTTP_HOST (127.0.0.1): services' routes and the studio (/studio)
 //   STUDIO=0         do not mount the studio
+//   STATUS_WILLS=0   one MQTT connection only: no per-service last will, so after a kill -9 only
+//                    $runtime/<id>/status says it (default: each service's $status reads "offline")
 //   TYPES_OUT        write the services' TypeScript types there, e.g. services/services.d.ts (the
 //                    studio reads <servicesDir>/services.d.ts when TYPES_OUT is not set)
 //   SETTINGS_FILE    JSON { "<service>": { "<setting>": value } }: first values for settings nobody
@@ -70,6 +72,7 @@ const bus = await Bus.connect(broker, root, `runtime-${rid}`, {
 });
 bus.dryRun = env.DRY_RUN === "1";
 const host = new Host(bus, root, rid, { dryRun: bus.dryRun });
+host.statusWills = env.STATUS_WILLS !== "0";
 if (env.SETTINGS_FILE) {
   try {
     host.presets = JSON.parse(readFileSync(env.SETTINGS_FILE, "utf8"));
@@ -247,6 +250,7 @@ async function shutdown(then?: () => void) {
   await host.stopAll();
   for (const id of ids) bus.publish(`${root}/${id}/$status`, "offline", { retain: true });
   bus.publish(statusTopic, "offline", { retain: true });
+  host.endWills(); // said "offline" ourselves: the wills are for a death, not a clean stop
   await Promise.race([bus.sync().then(() => bus.close()), new Promise((r) => setTimeout(r, 2000))]);
   then?.();
   process.exit(0);

@@ -917,6 +917,50 @@ test("a cleanup that hangs (stop() or onStop) is given up after stopDeadlineMs: 
   );
 });
 
+test("a crash (kill -9): every service's $status reads offline (its last will) until it is back", async () => {
+  const t = await harness();
+  await t.start(
+    defineService({ id: "a", state: {} }),
+    defineService({
+      id: "parent",
+      state: {},
+      async setup(ctx) {
+        await ctx.provide(defineService({ id: "device/child", state: {} }));
+      },
+    }),
+  );
+  const statuses = (id: string) => t.messages(`home/${id}/$status`).map((m) => m.text);
+  assert.equal(t.retained("home/a/$status"), "online");
+  await t.restart({ services: [] }); // dies, and comes back with no services
+  for (const id of ["a", "parent", "device/child"])
+    assert.equal(t.retained(`home/${id}/$status`), "offline", id);
+  await t.start(defineService({ id: "a", state: {} }));
+  assert.equal(t.retained("home/a/$status"), "online");
+  assert.deepEqual(statuses("a").slice(-2), ["offline", "online"]);
+});
+
+test("a clean stop or an unloaded service fires no will: no offline after the fact", async () => {
+  const t = await harness();
+  await t.start(defineService({ id: "a", state: {} }));
+  const before = t.messages("home/a/$status").length;
+  t.host.endWills();
+  await t.settle();
+  assert.equal(t.messages("home/a/$status").length, before);
+  assert.equal(t.retained("home/a/$status"), "online");
+});
+
+test("a status will that drops while the runtime lives: the broker says offline, the runtime says online again", async () => {
+  const t = await harness();
+  await t.start(defineService({ id: "a", state: {} }));
+  const holder = [...t.broker.clients].find((c: any) => c.clientId.endsWith("-w1")) as any;
+  holder.kill(); // the broker publishes the will
+  await t.settle();
+  assert.equal(t.retained("home/a/$status"), "offline");
+  holder.emit("connect", {}); // it comes back
+  await t.settle();
+  assert.equal(t.retained("home/a/$status"), "online");
+});
+
 test("a crash (kill -9) runs no cleanup; onStop after the stop runs at once", async () => {
   const t = await harness();
   const ran = [] as string[];

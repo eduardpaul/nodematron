@@ -155,7 +155,7 @@ export async function spawnRuntime(
     /** Stops it (SIGTERM, then SIGKILL after 10 s). */
     stop: () =>
       new Promise<void>((resolve) => {
-        if (child.exitCode !== null) return resolve();
+        if (child.exitCode !== null || child.signalCode !== null) return resolve();
         const t = setTimeout(() => child.kill("SIGKILL"), 10000);
         child.once("exit", () => {
           clearTimeout(t);

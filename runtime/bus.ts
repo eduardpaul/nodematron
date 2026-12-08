@@ -66,6 +66,9 @@ const log = logger("bus");
 /** A broker that asks for a login: the user BROKER_USERNAME (environment) and the secret
  * BROKER_PASSWORD (runtime/secrets.ts: BROKER_PASSWORD_FILE, $SECRETS_DIR/BROKER_PASSWORD…). A user
  * and password in the URL (mqtt://user:pass@host) work too, but they would show in `ps`. */
+/** A connection holding a last will (Bus.will). */
+export type WillHolder = { end(): void; kill(): void };
+
 export type BrokerLogin = { username?: string; password?: string };
 export function brokerLogin(env: Record<string, string | undefined> = process.env): BrokerLogin {
   const username = env.BROKER_USERNAME?.trim();
@@ -77,6 +80,9 @@ export const redact = (url: string) => url.replace(/\/\/([^:@/]*):[^@/]*@/, "//$
 export class Bus {
   client: any;
   root!: string;
+  private url = "";
+  private login: BrokerLogin = {};
+  private wills = 0;
   clientId!: string;
   handlers: Handler[] = [];
   refs = new Map<string, number>();
@@ -115,6 +121,8 @@ export class Bus {
     const login = { ...brokerLogin(), ...opts };
     const shown = redact(url);
     b.root = root;
+    b.url = url;
+    b.login = login;
     b.clientId = opts.clientId || `${name}-${randomUUID().slice(0, 8)}`;
     b.replyTopic = `${root}/$reply/${b.clientId}`;
     const willOpt = will
@@ -387,5 +395,44 @@ export class Bus {
 
   async close() {
     await this.client.endAsync();
+  }
+
+  /** A connection that only holds a last will: `payload`, retained, on `topic`, published by the
+   * broker if this process dies (kill -9, a power cut: after 1.5 keepalives). One MQTT connection
+   * has one will, so a runtime holds one of these per service, for its `$status`. `end()` closes it
+   * cleanly (no will); `kill()` drops it as a crash would (tests). `onReconnect` runs when it comes
+   * back after a drop: the broker may have published the will meanwhile. */
+  will(topic: string, payload: string, onReconnect?: () => void): WillHolder {
+    const will = { topic, payload: Buffer.from(payload), retain: true, qos: 1 as const };
+    const clientId = `${this.clientId}-w${++this.wills}`;
+    let client: any;
+    if (this.url.startsWith("memory://")) {
+      client = MemoryBroker.get(this.url.slice("memory://".length)).connect({ clientId, will });
+    } else {
+      client = mqtt.connect(this.url, {
+        protocolVersion: 5,
+        clientId,
+        clean: true,
+        reconnectPeriod: 1000,
+        connectTimeout: 5000,
+        keepalive: 30,
+        will,
+        ...(this.login.username
+          ? { username: this.login.username, password: this.login.password }
+          : {}),
+      });
+      client.on("error", () => {}); // the main connection says what is wrong with the broker
+    }
+    let first = true;
+    client.on("connect", () => {
+      if (first) first = false;
+      else onReconnect?.();
+    });
+    return {
+      end: () => {
+        if (client.end) client.end(false);
+      },
+      kill: () => client.kill?.(),
+    };
   }
 }

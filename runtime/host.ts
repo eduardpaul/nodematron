@@ -19,7 +19,7 @@ import {
 } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import type { Bus, Msg } from "./bus.ts";
+import type { Bus, Msg, WillHolder } from "./bus.ts";
 import { dryRun, type HttpClient, type HttpRequest, type HttpResponse, network } from "./http.ts";
 import { Instance } from "./instance.ts";
 import { logger } from "./log.ts";
@@ -908,6 +908,42 @@ export class Host {
     await this.bus.sync();
   }
 
+  /** Per service, a connection whose last will says its `$status` is "offline": a runtime that
+   * dies (kill -9, out of memory, a power cut) leaves no service reading "online". */
+  private wills = new Map<string, WillHolder>();
+  /** The status wills: off for a runtime that wants one connection only (STATUS_WILLS=0). */
+  statusWills = true;
+
+  /** Called with each status a service publishes: its will is held from the first one. */
+  holdWill(id: string) {
+    if (!this.statusWills || this.wills.has(id)) return;
+    this.wills.set(
+      id,
+      this.bus.will(`${this.root}/${id}/$status`, "offline", () => {
+        // the broker lost this connection and published the will: say again what is true
+        const i = this.instances.get(id);
+        if (i && !i.stopped && i.status !== "offline") i.setStatus(i.status);
+      }),
+    );
+  }
+
+  /** A clean end of a service's will (it is gone, or the runtime stops cleanly). */
+  endWill(id: string) {
+    this.wills.get(id)?.end();
+    this.wills.delete(id);
+  }
+
+  /** Every will ended cleanly: a clean stop says "offline" itself. */
+  endWills() {
+    for (const id of [...this.wills.keys()]) this.endWill(id);
+  }
+
+  /** Every will dropped as a crash would drop it (tests). */
+  killWills() {
+    for (const w of this.wills.values()) w.kill();
+    this.wills.clear();
+  }
+
   /** The other runtime that runs a service now, if any. */
   ownerOf(id: string): string | null {
     const meta = this.registry.get(id);
@@ -1258,6 +1294,7 @@ export class Host {
       await i.stop();
       this.instances.delete(id);
     }
+    this.endWill(id);
     for (const t of ["$meta", "$status"])
       this.bus.publish(`${this.root}/${id}/${t}`, null, { retain: true });
     this.onServices?.();

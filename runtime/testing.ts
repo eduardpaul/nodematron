@@ -1097,6 +1097,7 @@ export class Harness {
   async restart(opts: { downFor?: number | string; services?: ServiceSpec[] } = {}) {
     for (const i of this.host.instances.values()) i.kill();
     clearTimeout(this.host.typesDue);
+    this.host.killWills();
     this.bus.client.kill();
     await this.settle();
     if (opts.downFor) await this.advance(opts.downFor);
@@ -1115,6 +1116,7 @@ export class Harness {
       } catch {}
     }
     for (const i of this.host?.instances.values() || []) i.kill();
+    this.host?.endWills();
     this.clock.uninstall();
     this.broker.close();
     active = active.filter((h) => h !== this);
