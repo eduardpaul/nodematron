@@ -84,17 +84,36 @@ checks.
 code, types with devices, tests); `<dir>/tools/` is not watched; an end-to-end test of the starter
 on a throwaway broker in CI (`tools/e2e-starter.ts`).
 
-## Next
+**Several devices from one service.** `ctx.provideAll(specs)` starts the children a list makes,
+leaves running ones alone, restarts one whose spec changed and stops the ones taken out
+(`ctx.unprovide`); a running id is refused. A second camera or vacuum is one more entry in a
+setting.
 
-What the review asked for that is not done yet, and the house's own move onto the new kit.
+**Device links.** A link's state fields can be named or left out (`state`), an expected outage
+is `quiet`, and `link.now()` asks for a try at once (after a Wake-on-LAN). A session-based device
+(HomeKit, webOS) is a `ctx.link`; a device asked by request (a camera's API, miIO) is a `ctx.loop`
+with `failed`, `beatAlways`, an error's `retryAfterMs` and `loop.in(ms)`. None opens a session in a
+dry run.
+
+**Liveness after `kill -9`.** Each service holds a broker connection whose will sets its `$status`
+to `offline` (`STATUS_WILLS=0` turns them off); a clean stop ends them. `migrate` can move store
+values into `$settings`; `ctx.restart()` for an `onSettings` that needs a fresh start; `lib/alerts.ts`
+retries a refused notice a minute later.
+
+**The house on the kit.** Its services keep no `WeakMap` keyed by `ctx`, no `config` command (live
+settings, moved by `migrate`), no hand-made poll loop, and take quiet hours from `home`; notices to
+two targets go through `ctx.notify` with `via`. The review's faults in its services are fixed, each
+with a test, and it runs in production on this version.
+
+## Next
 
 | What | Done when |
 |---|---|
-| **The house adopts the kit.** Its 18 `WeakMap`s, hand-made poll loops, `config` commands, quiet hours and two-target notices predate the kit. | No service of the house declares a `WeakMap` keyed by `ctx`, a `config` command for tuning, or its own quiet hours. |
-| **Several devices from one service.** `ctx.provide` children made from a list in settings. | A second vacuum or camera is one more entry in a setting. |
-| **The four device links on `ctx.link`.** | They share one lifecycle, and none opens a session in a dry run. |
-| **Liveness of `$status` after `kill -9`.** `volatile` fixes link state; `$status` stays `online` until the runtime is back. Clients read `$runtime/<id>/status` (as `ctl health` does). | A crashed runtime's services read `offline` to any client. |
-| **A tagged release with the image on GHCR.** The workflow exists. | `v0.2.0` is published. |
+| **A tagged release with the image on GHCR.** The workflow exists; tagging is the owner's call. | `v0.2.0` is published. |
+| **What `ctx.notify` still lacks.** One target's extras (push's `kind`, `open`) make a caller send to each target on its own; a button's answer is still a call to the notifier. | A notice to every target is one call; `ctx.notices.answer`. |
+| **Alerts in groups.** One alert per device floods a chat when a whole family of devices goes. | `lib/alerts.ts` sends one notice for a group and edits it. |
+| **The last hand-made transports.** miIO on raw `dgram`, go2rtc's clip feed outside `ctx.link`. | miIO on `ctx.udp`; the feed is a link. |
+| **`t.notifier` that fails by arguments.** Today a stand-in fails every call or none. | A test can fail only the sends to one chat. |
 
 ## Later
 
@@ -109,11 +128,10 @@ has written the first candidates, most of them already general:
 | LG webOS TV | General, with its pairing tool and fake. |
 | HomeKit controller link, Tapo camera client, miIO client, FCM client | General libraries; the services on top are for one model each. |
 | go2rtc recorder with pre-roll | General; streaming `ctx.http` now exists. |
-| Zigbee battery monitor | General once its thresholds are settings. |
+| Zigbee battery monitor | General: its thresholds are settings. |
 
-What still blocks them: a way to translate what people read (states, errors and notices are in the
-house's language inside otherwise English code), and the house's own move onto the kit (under
-Next), so that a package is not published with the boilerplate in it.
+What still blocks them, now that the house's services are on the kit: a way to translate what
+people read (states, errors and notices are in the house's language inside otherwise English code).
 
 **Platform**
 
