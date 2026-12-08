@@ -5,26 +5,26 @@ import home from "./home.ts";
 test("home keeps the house's facts: people and the owner, quiet hours, shared addresses, who is at home", async () => {
   const t = await harness();
   await t.start(home);
-  await t.call("home", "person", { id: "ana", name: "Ana", chat: 42 });
-  await t.call("home", "person", { id: "luis", name: "Luis" });
+  await t.call("home", "person", { id: "alice", name: "Alice", chat: 42 });
+  await t.call("home", "person", { id: "bob", name: "Bob" });
   await t.call("home", "set", {
-    owner: "ana",
+    owner: "alice",
     quiet: { from: "23:00", to: "7:30" },
     urls: { media: "http://media.local:8096/" },
   });
   const s = t.state("home");
-  assert.equal(s.owner, "ana");
+  assert.equal(s.owner, "alice");
   assert.deepEqual(s.quiet, { from: "23:00", to: "07:30" });
   assert.equal(s.urls.media, "http://media.local:8096");
   await assert.rejects(t.call("home", "set", { owner: "nobody" }), /no person nobody/);
-  await t.call("home", "presence", { who: "ana", home: true });
-  await t.call("home", "presence", { who: "ana", home: true });
-  assert.deepEqual(t.state("home").present, ["ana"]);
-  assert.deepEqual(t.events("home", "arrived"), [{ who: "ana" }]);
-  assert.equal(t.retained("home/home/$summary"), "Home: Ana at home");
-  await t.call("home", "presence", { who: "ana", home: false });
-  assert.deepEqual(t.events("home", "left"), [{ who: "ana" }]);
-  await t.call("home", "person", { id: "ana", remove: true });
+  await t.call("home", "presence", { who: "alice", home: true });
+  await t.call("home", "presence", { who: "alice", home: true });
+  assert.deepEqual(t.state("home").present, ["alice"]);
+  assert.deepEqual(t.events("home", "arrived"), [{ who: "alice" }]);
+  assert.equal(t.retained("home/home/$summary"), "Home: Alice at home");
+  await t.call("home", "presence", { who: "alice", home: false });
+  assert.deepEqual(t.events("home", "left"), [{ who: "alice" }]);
+  await t.call("home", "person", { id: "alice", remove: true });
   assert.equal(t.state("home").owner, null);
 });
 

@@ -543,7 +543,7 @@ export type ServiceSpec = {
   events?: Record<string, EventDef>;
   timers?: Record<string, (ctx: any, data: any, key?: string) => any>;
   schedules?: Record<string, ScheduleSpec>;
-  /** HTTP routes on the runtime's server: "POST /hooks/diun": (ctx, req) => answer, or a
+  /** HTTP routes on the runtime's server: "POST /hooks/build": (ctx, req) => answer, or a
    * RouteSpec with checks. */
   routes?: Record<string, RouteDef>;
   /** Configuration set in the app, typed, with defaults: ctx.settings; a `settings` command. */
@@ -1352,6 +1352,6 @@ export function importError(e: any, copy: string, file: string): Error {
 
 const normRoute = (key: string) => {
   const m = /^\s*(\*|[A-Za-z]+)\s+(\/\S*)\s*$/.exec(key);
-  if (!m) throw new Error(`route "${key}": write it as "METHOD /path", e.g. "POST /hooks/diun"`);
+  if (!m) throw new Error(`route "${key}": write it as "METHOD /path", e.g. "POST /hooks/build"`);
   return `${m[1] === "*" ? "*" : m[1].toUpperCase()} ${m[2]}`;
 };

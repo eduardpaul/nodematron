@@ -552,9 +552,9 @@ test("who asked (x-by, x-via) follows a call chain", async () => {
       },
     }),
   );
-  await t.call("lights", "on", {}, { by: "Ana", via: "telegram" });
-  assert.equal(seen.by, "Ana");
-  assert.equal(seen.deep.by, "Ana");
+  await t.call("lights", "on", {}, { by: "Alice", via: "telegram" });
+  assert.equal(seen.by, "Alice");
+  assert.equal(seen.deep.by, "Alice");
   assert.equal(seen.deep.via, "telegram");
   assert.equal(seen.deep.from, "lights");
 });
@@ -1547,13 +1547,13 @@ test("calls on someone's behalf: by and via reach the command's meta", async () 
       commands: {
         go: {
           doc: "",
-          run: (ctx) => ctx.call("target" as any, "act", {}, { by: "ana", via: "voice" }),
+          run: (ctx) => ctx.call("target" as any, "act", {}, { by: "alice", via: "voice" }),
         },
       },
     }),
   );
   await t.call("asker", "go");
-  assert.equal(meta.by, "ana");
+  assert.equal(meta.by, "alice");
   assert.equal(meta.via, "voice");
   assert.equal(meta.from, "asker");
 });

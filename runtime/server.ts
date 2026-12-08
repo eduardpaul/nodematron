@@ -1,4 +1,4 @@
-// The runtime's HTTP server: services' routes ("POST /hooks/diun") and mounted apps (the
+// The runtime's HTTP server: services' routes ("POST /hooks/build") and mounted apps (the
 // studio). One port for everything: HTTP_PORT (8780; 0 = no server), HTTP_HOST (127.0.0.1).
 // GET /healthz is the runtime's own (a container's healthcheck), before any route or mount.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";

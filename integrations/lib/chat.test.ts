@@ -44,7 +44,7 @@ const bot = defineService({
       doc: "",
       args: { data: { type: "string", required: true } },
       async run(ctx, { data }) {
-        return (await routeButton(ctx, { data, callback_id: 7, by: "ana" }))?.reply ?? null;
+        return (await routeButton(ctx, { data, callback_id: 7, by: "alice" }))?.reply ?? null;
       },
     },
     menu: { doc: "", run: (ctx) => chatCommands(ctx) },
