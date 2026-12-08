@@ -1415,6 +1415,8 @@ export class Instance {
       ended = true;
       clearTimeout(timer);
     });
+    // armed at the start: a first round that hangs is overdue too
+    if (o.beat) this.beat(o.beat);
     plan(o.now === false ? every() : 0);
     return {
       now() {
@@ -1453,7 +1455,8 @@ export class Instance {
       checkTimer: any,
       ended = false,
       epoch = 0,
-      connecting = false;
+      connecting = false,
+      asked = false;
     const show = (connected: boolean, err: string | null) => {
       if (self.stopped) return;
       const patch: any = {};
@@ -1567,7 +1570,10 @@ export class Instance {
         const text = errorText(err);
         say(text);
         show(false, text);
-        plan(backoff());
+        // now() during this try (a device just woken up): try again at once, backoff afresh
+        if (asked) failures = 0;
+        plan(asked ? 0 : backoff());
+        asked = false;
       }
     }
     // retained from a crash: not connected until it is
@@ -1605,8 +1611,13 @@ export class Instance {
         dropped(reason);
       },
       now() {
-        // down and waiting for its next try (a device just woken): try at once, backoff afresh
-        if (conn || connecting || ended || self.stopped) return;
+        // down and waiting for its next try (a device just woken): try at once, backoff afresh;
+        // during a try, again as soon as it fails
+        if (conn || ended || self.stopped) return;
+        if (connecting) {
+          asked = true;
+          return;
+        }
         failures = 0;
         plan(0);
       },

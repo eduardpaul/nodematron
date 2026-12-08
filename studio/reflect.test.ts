@@ -254,3 +254,25 @@ export default defineService({
   const effects = link.fn?.effects.map((e) => e.kind) || [];
   assert.ok(effects.includes("ws") && effects.includes("call"), effects.join(", "));
 });
+
+test("notify with via: [one service] is drawn to that service; without it, to any notifier", () => {
+  const m = reflect(
+    "visit.ts",
+    `import { defineService } from "../runtime/host.ts";
+export default defineService({
+  id: "visit",
+  state: {},
+  setup(ctx) {
+    ctx.on("doorbell/event/press", async () => {
+      await ctx.notify("ring", { via: ["push"], kind: "timbre" });
+      await ctx.notify("ring");
+    });
+  },
+});`,
+  );
+  const effects = m.handlers.flatMap((h) => h.fn?.effects || []).filter((e) => e.kind === "notify");
+  assert.deepEqual(
+    effects.map((e: any) => e.edge?.to),
+    ["push", "notifier"],
+  );
+});

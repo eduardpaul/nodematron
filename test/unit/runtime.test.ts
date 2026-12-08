@@ -1045,6 +1045,22 @@ test("provide refuses an id that already runs; provideAll starts again a child w
   assert.equal(t.retained("home/cam/a/$status"), "online");
 });
 
+test("ctx.loop with a beat arms its watchdog when it starts: a first round that hangs trips it", async () => {
+  const t = await harness();
+  await t.start(
+    defineService({
+      id: "stuck",
+      state: {},
+      watchdogs: { poll: { doc: "", staleMs: 60_000 } },
+      setup(ctx) {
+        ctx.loop("poll", { every: 1000, beat: "poll", work: () => new Promise(() => {}) });
+      },
+    }),
+  );
+  await t.advance("3m");
+  assert.ok(t.events("stuck", "watchdog").length >= 1);
+});
+
 test("ctx.loop: in(ms) moves the next round, earlier or later", async () => {
   const t = await harness();
   const rounds: number[] = [];
@@ -1065,6 +1081,19 @@ test("ctx.loop: in(ms) moves the next round, earlier or later", async () => {
   assert.deepEqual(rounds, [0, 5000]);
   await t.advance("60s");
   assert.deepEqual(rounds, [0, 5000, 65000]);
+});
+
+test("t.call can call as another service: the command sees meta.from", async () => {
+  const t = await harness();
+  await t.start(
+    defineService({
+      id: "lender",
+      state: {},
+      commands: { who: { doc: "", run: (_ctx, _a, meta) => meta.from ?? null } },
+    }),
+  );
+  assert.equal(await t.call("lender", "who", {}, { from: "escenas" }), "escenas");
+  assert.equal(await t.call("lender", "who"), null, "a person's call: no service");
 });
 
 test("a crash (kill -9) runs no cleanup; onStop after the stop runs at once", async () => {
@@ -2018,6 +2047,36 @@ test("ctx.link: now() tries at once after a wake-up; quiet failures are no warni
   await t.call("tv", "wake");
   assert.equal(tries.length, n + 1, "tried at once");
   assert.equal(t.state("tv").connected, true);
+});
+
+test("ctx.link: now() during a slow try tries again as soon as that one fails", async () => {
+  const t = await harness();
+  const tries: number[] = [];
+  const t0 = Date.now();
+  let link: any;
+  await t.start(
+    defineService({
+      id: "tv",
+      state: {},
+      setup(ctx) {
+        link = ctx.link("tv", {
+          connect: async () => {
+            tries.push(Date.now() - t0);
+            await new Promise((r) => setTimeout(r, 20_000)); // a TV fully off: slow to fail
+            throw new Error("off");
+          },
+          timeoutMs: 60_000,
+          backoff: { min: 300_000, max: 300_000 },
+          quiet: true,
+        });
+      },
+      commands: { wake: { doc: "", run: () => link.now() } },
+    }),
+  );
+  await t.advance("5s");
+  await t.call("tv", "wake"); // during the first try
+  await t.advance("21s");
+  assert.deepEqual(tries, [0, 20_000], "again right after the slow failure, not 5 min later");
 });
 
 test("ctx.link: connects, says an error once, backs off, keeps connected/error in state, closes on stop", async () => {

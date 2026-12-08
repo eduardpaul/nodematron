@@ -186,6 +186,8 @@ export type CtxCall = {
   vals: Evald[];
   text: (n: any) => string;
   keys: (n: any) => string[] | null;
+  /** A property of an object literal argument, as strings (a string, or an array of them). */
+  prop: (n: any, key: string) => Evald;
 };
 export type CtxMember = {
   role: "effect" | "read" | "source" | "register" | "info";
@@ -275,12 +277,17 @@ export const CTX: Record<string, CtxMember> = {
     role: "effect",
     kind: "notify",
     icon: "✉",
-    describe: (c) => ({
-      target: "notifier",
-      label: `✉ notify ${c.args[0] ? short(c.text(c.args[0]), 40) : ""}`,
-      argsAt: 1,
-      edge: { to: "notifier", how: "notify" },
-    }),
+    describe: (c) => {
+      // `via: ["push"]`: that service, not any notifier
+      const via = c.prop(c.args[1], "via");
+      const to = via?.exact && via.values.length === 1 ? via.values[0] : "notifier";
+      return {
+        target: to,
+        label: `✉ notify ${c.args[0] ? short(c.text(c.args[0]), 40) : ""}${to !== "notifier" ? ` → ${to}` : ""}`,
+        argsAt: 1,
+        edge: { to, how: "notify" },
+      };
+    },
   },
   provide: { role: "effect", kind: "provide", icon: "＋" }, // target filled by the walker (the child's id)
   "mqtt.publish": {
@@ -1404,6 +1411,20 @@ function analyze(m: ServiceModel, src: string, r: any) {
                       : `…${text(q.argument)}`,
                   )
                 : null;
+            },
+            prop: (x, key) => {
+              const o = unwrap(x);
+              if (o?.type !== "ObjectExpression") return null;
+              const q = o.properties.find((q: any) => q.type === "Property" && keyOf(q) === key);
+              if (!q) return null;
+              const v = unwrap(q.value);
+              if (v?.type !== "ArrayExpression") return evalStrs(v, sc);
+              const parts = v.elements.map((el: any) => evalStrs(el, sc));
+              if (parts.some((x: Evald) => !x)) return null;
+              return {
+                values: parts.flatMap((x: any) => x.values),
+                exact: parts.every((x: any) => x.exact),
+              };
             },
           });
           const e: Effect = {

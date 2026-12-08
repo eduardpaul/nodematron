@@ -209,7 +209,8 @@ export type LoopOptions<T = any> = {
   /** After a failed round: wait `min` (default: every, at least 1 s), doubling up to `max`
    * (default 5 min). false: always `every`. */
   backoff?: { min?: number; max?: number } | false;
-  /** A watchdog (declared in `watchdogs` with staleMs) to beat after each good round. */
+  /** A watchdog (declared in `watchdogs` with staleMs) to beat when the loop starts and after each
+   * good round. */
   beat?: string;
   /** Beat after every round, failed ones too: a loop that keeps trying (and backing off) is alive;
    * only one that stopped running trips the watchdog. */

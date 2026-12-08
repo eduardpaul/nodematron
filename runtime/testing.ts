@@ -624,7 +624,7 @@ export class Harness {
     id: K,
     command: C,
     args: any = {},
-    meta: { by?: string; via?: string } = {},
+    meta: { by?: string; via?: string; from?: string } = {},
   ): Promise<Typed<ReturnsOf<K, C>>> {
     const r = await this.callRaw(id, command, args, meta);
     if (!r?.ok) throw new Error(`${id}.${command}: ${r?.error ?? "no answer"}`);
@@ -635,7 +635,8 @@ export class Harness {
     id: string,
     command: string,
     args: any = {},
-    meta: { by?: string; via?: string } = {},
+    /** by, via: who asked first; from: the service that calls (meta.from), as if it called */
+    meta: { by?: string; via?: string; from?: string } = {},
   ) {
     const props: Record<string, string> = {};
     if (meta.by) props["x-by"] = meta.by;
@@ -644,7 +645,11 @@ export class Harness {
       err: any = null,
       done = false;
     this.tester
-      .request(`${this.root}/${id}/cmd/${command}`, args, { props, timeoutMs: 60000 })
+      .request(`${this.root}/${id}/cmd/${command}`, args, {
+        props,
+        timeoutMs: 60000,
+        ...(meta.from ? { src: meta.from } : {}),
+      })
       .then(
         (m) => {
           answer = m;
