@@ -44,7 +44,9 @@ install() {
   if [ "$1" != force ] && [ -f "$stamp" ] && [ ! "$S/package.json" -nt "$stamp" ] \
      && { [ ! -f "$S/bun.lock" ] || [ ! "$S/bun.lock" -nt "$stamp" ]; }; then return 0; fi
   echo "installing the packages of services/package.json"
-  if [ -f "$S/bun.lock" ]; then (cd "$S" && bun install --frozen-lockfile); else (cd "$S" && bun install); fi
+  # --production: a devDependency is for the editor on your machine (nodematron, for its types;
+  # @types/node): the runtime uses its own framework, and the folder's node_modules is yours too
+  if [ -f "$S/bun.lock" ]; then (cd "$S" && bun install --production --frozen-lockfile); else (cd "$S" && bun install --production); fi
   mkdir -p "$S/node_modules" && touch "$stamp"
 }
 

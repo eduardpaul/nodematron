@@ -14,10 +14,15 @@ in a services directory, tested by `<dir>/<name>.test.ts` in memory with a fake 
 | `starter/` | A small services directory to copy (in English: it is for anyone) |
 | `services/` | The user's: not in git, mounted at `/app/services` in the container |
 
-A services directory sits at the repo's top level, so its files import `../runtime/host.ts` and
-`../integrations/x.ts`, in a checkout and in the container alike. It runs a built-in through a
-one-line file: `export { default } from "../integrations/sun.ts";`. It has its own `package.json`
-and `node_modules/`, its generated types (`services.d.ts`) and its `tsconfig.json`. Work on
+A services directory can be anywhere. Its files import the framework by its package name:
+`"nodematron"` (the API, `runtime/host.ts`) and `"nodematron/<path>"` (any file of the framework:
+`nodematron/runtime/testing.ts`, `nodematron/integrations/lib/holds.ts`). The runtime, the tests and
+the tools always use the framework that runs them (`runtime/pin.ts`); a `nodematron` in the
+directory's `node_modules` is only for an editor's types. It runs a built-in through a one-line
+file: `export { default } from "nodematron/integrations/sun.ts";`. It has its own `package.json`
+and `node_modules/`, its generated types (`services.d.ts`) and its `tsconfig.json`; no links into
+the framework. (Older files that import `../runtime/host.ts` still run in the container and in a
+checkout's `services/`.) Work on
 automations in a services directory and on reusable services in `integrations/`. Never put anyone's
 values (addresses, chat ids) in `integrations/` or `starter/`: they are settings.
 
@@ -41,7 +46,7 @@ tests or logs: `ctx.secret("NAME")`.
 ## A service
 
 ```ts
-import { defineService } from "../runtime/host.ts";
+import { defineService } from "nodematron";
 export default defineService({
   id: "porch", kind: "automation", title: "Porch light", doc: "What it does, for people.",
   state: { on: false },                 // public, retained; only this service writes it
@@ -128,7 +133,7 @@ Rules (the studio draws services from their code, and tests depend on them):
 The harness is `runtime/testing.ts`; everything it offers, in one test:
 
 ```ts
-import { test, harness, assert } from "../runtime/testing.ts";
+import { test, harness, assert } from "nodematron/runtime/testing.ts";
 import porch from "./porch.ts";
 
 test("the doorbell lights the porch at night, off 5 min later", async () => {

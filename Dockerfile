@@ -16,11 +16,14 @@ ARG BUN_VERSION=1.4.5
 
 # ---- packages the runtime needs (package.json "dependencies": mqtt, rxjs). Your services' own
 # packages are not here: they are installed from services/package.json when the container starts.
+# node_modules/nodematron is /app: the framework by its package name, for Node and TypeScript
+# (`import … from "nodematron"`; Bun: runtime/pin.ts).
 FROM oven/bun:${BUN_VERSION}-alpine AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN bun install --frozen-lockfile --production --ignore-scripts --omit=optional \
- && find node_modules -name "*.map" -type f -delete
+ && find node_modules -name "*.map" -type f -delete \
+ && ln -s .. node_modules/nodematron
 
 # ---- and the studio's (devDependencies): Monaco (only its min/ build is served), oxc-parser
 # (reading the services' code), TypeScript 7 native (checking a file before it is saved).
@@ -30,7 +33,8 @@ COPY package.json package-lock.json ./
 RUN bun install --frozen-lockfile --ignore-scripts \
  && rm -rf node_modules/typescript5 node_modules/@biomejs node_modules/monaco-editor/esm node_modules/monaco-editor/dev \
            node_modules/monaco-editor/min-maps \
- && find node_modules -name "*.map" -type f -delete
+ && find node_modules -name "*.map" -type f -delete \
+ && ln -s .. node_modules/nodematron
 
 # ---- the framework's files (what .dockerignore lets in), shared by both images
 FROM oven/bun:${BUN_VERSION}-alpine AS base

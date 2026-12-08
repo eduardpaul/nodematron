@@ -71,7 +71,7 @@ All of `ctl`: [DEVELOPER.md](../DEVELOPER.md#inspect-it-with-ctl).
 
 ```ts
 // The porch light goes on for 2 minutes when someone rings at night.
-import { defineService } from "../runtime/host.ts";
+import { defineService } from "nodematron";
 
 const LIGHT = "device/porch-light";
 
@@ -105,7 +105,7 @@ settings, secrets): [AGENTS.md](../AGENTS.md#a-service).
 `services/porch.test.ts`, in memory with a fake clock, sun and bulb:
 
 ```ts
-import { test, harness, assert } from "../runtime/testing.ts";
+import { test, harness, assert } from "nodematron/runtime/testing.ts";
 import porch from "./porch.ts";
 
 test("a ring at night lights the porch for 2 minutes, also across a restart", async () => {
@@ -140,8 +140,18 @@ docker compose run --rm nodematron check    # type-check services/ (full image o
 A wrong service id, command or argument becomes a type error. Zigbee2MQTT devices are typed when
 the running runtime sees them, or, for `types`, from a copy of the retained
 `zigbee2mqtt/bridge/devices` saved as `services/bridge-devices.json`. An id known only at run time
-opts out with `as any` (see `garden.ts`). For your editor, open the whole checkout and run
-`npm run setup` once.
+opts out with `as any` (see `garden.ts`).
+
+Your services import the framework as the package `nodematron`. The container and a checkout have
+it; the runtime and the tests always use their own. For your editor on `services/` alone, install
+the framework's types next to your packages, at the version your image runs (devDependencies: the
+container leaves them out):
+
+```sh
+cd services && bun add -d @types/node github:eduardpaul/nodematron#v<version>
+```
+
+With a checkout of the framework, open it whole and run `npm run setup` once instead.
 
 ## Add settings
 
@@ -171,7 +181,7 @@ A built-in runs from a one-line re-export. The starter has `sun`, `home` and `z2
 `ctl why`:
 
 ```sh
-echo 'export { default } from "../integrations/trace.ts";' > services/trace.ts
+echo 'export { default } from "nodematron/integrations/trace.ts";' > services/trace.ts
 ```
 
 Anything else (a chat, a TV, a weather API) is a service of your own, or one an npm package
@@ -194,7 +204,7 @@ Instead of mounting them, a `services/Dockerfile`:
 ```dockerfile
 FROM nodematron:dev
 COPY --chown=bun:bun . /app/services
-RUN cd /app/services && bun install --frozen-lockfile
+RUN cd /app/services && bun install --production --frozen-lockfile
 ENV INSTALL=0 WATCH=0
 ```
 

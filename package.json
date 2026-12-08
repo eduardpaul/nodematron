@@ -19,6 +19,10 @@
     "bun": "1.4.5"
   },
   "type": "module",
+  "exports": {
+    ".": "./runtime/host.ts",
+    "./*": "./*"
+  },
   "dependencies": {
     "mqtt": "^5.10.0",
     "rxjs": "^7.8.2"

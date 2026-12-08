@@ -1,1 +1,1 @@
-export { default } from "../integrations/z2m.ts";
+export { default } from "nodematron/integrations/z2m.ts";

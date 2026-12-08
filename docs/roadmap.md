@@ -101,6 +101,11 @@ to `offline` (`STATUS_WILLS=0` turns them off); a clean stop ends them. `migrate
 values into `$settings`; `ctx.restart()` for an `onSettings` that needs a fresh start; `lib/alerts.ts`
 retries a refused notice a minute later.
 
+**A services directory anywhere.** Services import the framework by its package name
+(`"nodematron"`, `"nodematron/<path>"`); the runtime, the tests and the tools pin those imports to
+the framework that runs them (`runtime/pin.ts`), so a folder needs no links into a checkout, and a
+copy installed for an editor's types never runs.
+
 **The house on the kit.** Its services keep no `WeakMap` keyed by `ctx`, no `config` command (live
 settings, moved by `migrate`), no hand-made poll loop, and take quiet hours from `home`; notices to
 two targets go through `ctx.notify` with `via`. The review's faults in its services are fixed, each

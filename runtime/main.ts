@@ -1,8 +1,8 @@
 // Runtime entry: bun runtime/main.ts [servicesDir]   (or node runtime/main.ts)
-// servicesDir (default services/, yours): every top-level .ts/.js in it is a service. It sits at the
-// repo's top level (services/; /app/services in the container), so its files import the
-// framework as ../runtime/host.ts and integrations as ../integrations/x.ts. An integration runs when
-// the directory has a file that re-exports it: `export { default } from "../integrations/sun.ts";`.
+// servicesDir (default services/, yours): every top-level .ts/.js in it is a service. It can be
+// anywhere (/app/services in the container): its files import the framework by its package name,
+// "nodematron" and "nodematron/<path>", and get this one (runtime/pin.ts). An integration runs when
+// the directory has a file that re-exports it: `export { default } from "nodematron/integrations/sun.ts";`.
 // Its npm packages: its own package.json and node_modules (see docs/getting-started.md).
 // Env:
 //   BROKER (mqtt://127.0.0.1:1883), ROOT (home), RUNTIME_ID (main)
@@ -26,6 +26,7 @@
 //   PID_FILE         this process writes its pid there (also the fresh process a WATCH restart
 //                    starts, so `tools/dev.sh stop` finds it)
 //   LOG_LEVEL, LOG_TIME=0 (see runtime/log.ts); secrets: see runtime/secrets.ts
+import "./pin.ts"; // first: the services' `nodematron` imports are this framework (runtime/pin.ts)
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, watch, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";

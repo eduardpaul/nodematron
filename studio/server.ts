@@ -45,6 +45,7 @@ import { basename, dirname, extname, join, relative, resolve, sep } from "node:p
 import { gzip } from "node:zlib";
 import type { Host } from "../runtime/host.ts";
 import { type Entry, onLog, recent } from "../runtime/log.ts";
+import { frameworkFile } from "../runtime/pin.ts";
 import { secret } from "../runtime/secrets.ts";
 import type { EditOp } from "./edit.ts";
 import type { GraphEdge, ServiceModel } from "./reflect.ts";
@@ -291,7 +292,9 @@ export async function mountStudio(opts: StudioOptions): Promise<Mount> {
       if (info.service && /\.(ts|js)$/.test(f)) {
         let m = await analyze(f);
         // a re-export of an integration: its id, edges and title come from the code it runs
-        const target = m.reexport ? resolve(dirname(f), m.reexport) : null;
+        const target = m.reexport
+          ? (frameworkFile(m.reexport) ?? resolve(dirname(f), m.reexport))
+          : null;
         if (target && /\.(ts|js)$/.test(target) && existsSync(target)) {
           m = { ...(await analyze(target)), file: m.file, reexport: m.reexport };
           info.runs = relative(REPO, target).split(sep).join("/");
@@ -942,8 +945,6 @@ export async function mountStudio(opts: StudioOptions): Promise<Mount> {
           abs = safePath(rel);
         if (existsSync(abs)) throw new HttpError(409, `${rel} already exists`);
         const { templateCode, ruleToCode } = await import("./generate.ts");
-        let runtimeImport = relative(dir, join(REPO, "runtime")).split(sep).join("/");
-        if (!runtimeImport.startsWith(".")) runtimeImport = "./" + runtimeImport;
         const title = String(input.title || id);
         if (
           input.template === "rule" &&
@@ -952,8 +953,8 @@ export async function mountStudio(opts: StudioOptions): Promise<Mount> {
           throw new HttpError(400, "a rule needs when and then");
         const text =
           input.template === "rule"
-            ? ruleToCode({ ...input.rule, id, title }, runtimeImport)
-            : templateCode(id, title, runtimeImport);
+            ? ruleToCode({ ...input.rule, id, title })
+            : templateCode(id, title);
         return json(res, 200, {
           path: rel,
           ...(await save(rel, text, null, !!input.force, "new")),

@@ -1,6 +1,6 @@
 // The garden light's tests: in memory, with a fake clock, a fake sun and a fake light.
 //   .tools/bun test/run.ts garden        (in the container: docker compose run --rm nodematron test garden)
-import { assert, harness, test } from "../runtime/testing.ts";
+import { assert, harness, test } from "nodematron/runtime/testing.ts";
 import garden from "./garden.ts";
 
 async function scene(o: { at?: string; dark?: boolean; settings?: Record<string, any> } = {}) {

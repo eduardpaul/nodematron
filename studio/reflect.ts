@@ -2374,7 +2374,8 @@ function analyze(m: ServiceModel, src: string, r: any) {
     else if (d?.type === "ObjectExpression") spec = d;
     else if (d?.type === "Identifier") spec = specObject(d, top(), 0);
   }
-  // `export { default } from "../integrations/sun.ts"`: this file runs a service written elsewhere
+  // `export { default } from "nodematron/integrations/sun.ts"` (or "../integrations/sun.ts"): this
+  // file runs a service written elsewhere
   const re = (r.program.body as any[]).find(
     (st) =>
       st.type === "ExportNamedDeclaration" &&

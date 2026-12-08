@@ -2,7 +2,7 @@
 // Copy this directory to start your own (cp -r starter services), then change or delete this file.
 // What it shows: settings set in the app, another service's state (sun), a device command,
 // a durable timer (it survives restarts), commands and an event. Its test: garden.test.ts.
-import { type Ctx, defineService } from "../runtime/host.ts";
+import { type Ctx, defineService } from "nodematron";
 
 export default defineService({
   id: "garden",

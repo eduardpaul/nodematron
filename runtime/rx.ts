@@ -1,4 +1,4 @@
-// RxJS for services: `import { map, switchMap, timer } from "../runtime/rx.ts"`.
+// RxJS for services: `import { map, switchMap, timer } from "nodematron/runtime/rx.ts"`.
 //
 // Loaded from RxJS's single-file build: the package entry ("rxjs") loads ~250 modules and
 // costs 8-16 MB of RSS; this file costs 1.6-2.5 MB (bench/rx-import.mjs). Same code, same

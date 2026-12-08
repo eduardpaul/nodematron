@@ -19,7 +19,7 @@ would rather write their automations as code than wire them as flows.
 ## A service
 
 ```ts
-import { defineService } from "../runtime/host.ts";
+import { defineService } from "nodematron";
 
 export default defineService({
   id: "porch", kind: "automation", title: "Porch light",

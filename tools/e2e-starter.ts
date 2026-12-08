@@ -3,7 +3,7 @@
 // would: it starts, a command runs and reaches a device, a wrong argument is refused with a code,
 // a saved file reloads in place and says so on the runtime's reload topic. What the in-memory tests cannot show: a process, a broker.
 //   .tools/bun tools/e2e-starter.ts      (exit 0: every check passed)
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,17 +21,16 @@ const REPO = fileURLToPath(new URL("..", import.meta.url));
 const ROOT = "e2estarter";
 const { check, done } = checks();
 
-// the starter in a directory laid out like the image: runtime/ and integrations/ next to services/
+// the starter in a folder of its own, anywhere: it imports the framework as "nodematron", and the
+// runtime that loads it is the framework it gets (runtime/pin.ts); no links
 const app = mkdtempSync(join(tmpdir(), "nodematron-e2e-"));
-symlinkSync(join(REPO, "runtime"), join(app, "runtime"), "dir");
-symlinkSync(join(REPO, "integrations"), join(app, "integrations"), "dir");
 const dir = join(app, "services");
 mkdirSync(dir);
 for (const f of ["garden.ts", "sun.ts", "home.ts"])
   writeFileSync(join(dir, f), readFileSync(join(REPO, "starter", f)));
 // a stand-in for the garden light: reports what it is told
 const light = (title: string) =>
-  `import { defineService } from "../runtime/host.ts";
+  `import { defineService } from "nodematron";
 export default defineService({ id: "device/garden-light", kind: "device", title: ${JSON.stringify(title)},
   provides: ["device"], state: { available: true, state: "OFF" } as Record<string, any>,
   commands: { set: { doc: "Sets the light", args: { "*": { type: "any" } }, run(ctx, a) { ctx.setState(a); return { sent: a }; } } } });

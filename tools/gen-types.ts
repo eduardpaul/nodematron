@@ -9,6 +9,7 @@
 //                zigbee2mqtt/bridge/devices); none otherwise
 // Deterministic: CI and agents get the same file. (A running runtime with TYPES_OUT writes the
 // same thing from the live broker, including services of other runtimes and the real devices.)
+import "../runtime/pin.ts"; // first: `nodematron` imports are this framework (runtime/pin.ts)
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { writeTypes } from "../runtime/host.ts";

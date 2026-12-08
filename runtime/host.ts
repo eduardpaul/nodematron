@@ -678,16 +678,13 @@ export function defineService<
 
 // Writes the generated types to `out` if they changed; true when written.
 export function writeTypes(metas: any[], out: string): boolean {
-  let hostModule = relative(dirname(resolve(out)), fileURLToPath(import.meta.url)).replaceAll(
-    "\\",
-    "/",
-  );
-  if (!hostModule.startsWith(".")) hostModule = "./" + hostModule;
   // runtimes are processes, not services to write code against: their id (runtime/<RUNTIME_ID>)
-  // depends on who runs, so the file would change with it (a dev runtime vs `gen-types`)
+  // depends on who runs, so the file would change with it (a dev runtime vs `gen-types`).
+  // The module is the framework's package name (runtime/pin.ts), wherever the directory is: the
+  // file the services import (an older ../runtime/host.ts is that same file).
   const text = generateTypes(
     metas.filter((m) => m?.kind !== "runtime"),
-    hostModule,
+    "nodematron",
   );
   let old = "";
   try {

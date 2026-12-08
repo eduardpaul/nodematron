@@ -19,6 +19,8 @@ guarantee below is a test with a fake clock and an in-memory broker (`test/unit/
   `state.error`, and its commands are refused with it.
 - A contract it `provides` is checked at start; a service that lacks what it promises does not start.
 - Services that are gone stop being advertised (`$meta`, `$status` cleared); their state stays.
+- A services directory runs with the framework that loads it: its `nodematron` imports are pinned
+  to that framework's files, never to a copy in the directory's `node_modules` (`test/unit/services-dir.test.ts`).
 
 **Turns and commands**
 - One turn at a time per service. A hung handler fails its turn after 30 s (or the command's

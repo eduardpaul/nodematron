@@ -59,7 +59,7 @@ const DIR = ".run/services-studio";
 rmSync(DIR, { recursive: true, force: true });
 cpSync("studio/fixtures", DIR, { recursive: true }); // same depth: "../../runtime/" still resolves
 rmSync(`${DIR}/odd.ts`); // it warns on purpose; not needed here
-writeFileSync(`${DIR}/jardin-timbre.ts`, ruleToCode(rule, "../../runtime"));
+writeFileSync(`${DIR}/jardin-timbre.ts`, ruleToCode(rule)); // imports "nodematron": runtime/pin.ts
 // the garden light: a stand-in device that reports what it was told
 writeFileSync(
   `${DIR}/garden-light.ts`,

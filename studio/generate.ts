@@ -10,11 +10,11 @@
 import { toCode } from "./edit.ts";
 
 /** A new, empty automation: the shape AGENTS.md describes, ready to fill in. */
-export function templateCode(id: string, title: string, runtimeImport = "../runtime"): string {
+export function templateCode(id: string, title: string): string {
   const q = JSON.stringify;
   return [
     `// ${title}. What it does, for people: when, what, for how long.`,
-    `import { defineService } from "${runtimeImport}/host.ts";`,
+    `import { defineService } from "nodematron";`,
     ``,
     `export default defineService({`,
     `  id: ${q(id)}, kind: "automation", title: ${q(title)},`,
@@ -59,7 +59,7 @@ const action = (a: Action) =>
     ? `await ctx.notify(${q(a.notify)});`
     : `await ctx.call(${q(a.call)}, ${q(a.command)}${a.args && Object.keys(a.args).length ? `, ${toCode(a.args)}` : ""});`;
 
-export function ruleToCode(r: Rule, runtimeImport = "../runtime"): string {
+export function ruleToCode(r: Rule): string {
   const rx = new Set<string>();
   let source: string;
   const w = r.when as any;
@@ -88,8 +88,10 @@ export function ruleToCode(r: Rule, runtimeImport = "../runtime"): string {
 
   const lines = [
     `// ${r.title}. Made in the studio from a rule; it is an ordinary service: edit it freely.`,
-    `import { defineService } from "${runtimeImport}/host.ts";`,
-    ...(rx.size ? [`import { ${[...rx].sort().join(", ")} } from "${runtimeImport}/rx.ts";`] : []),
+    `import { defineService } from "nodematron";`,
+    ...(rx.size
+      ? [`import { ${[...rx].sort().join(", ")} } from "nodematron/runtime/rx.ts";`]
+      : []),
     ``,
     `export default defineService({`,
     `  id: ${q(r.id)}, kind: "automation", title: ${q(r.title)},`,

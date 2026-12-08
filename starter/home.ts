@@ -1,1 +1,1 @@
-export { default } from "../integrations/home.ts";
+export { default } from "nodematron/integrations/home.ts";

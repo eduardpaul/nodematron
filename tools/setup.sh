@@ -36,6 +36,9 @@ else
 fi
 # the framework's packages, as package-lock.json pins them
 .tools/bun install --frozen-lockfile
+# the framework by its package name (`import … from "nodematron"`), for Node and TypeScript: Bun
+# needs none (runtime/pin.ts). In node_modules, as an installed package would be.
+ln -sfn .. node_modules/nodematron
 # your automations: a copy of the starter on a new clone (never touched once it exists)
 if [ ! -e services ]; then
   cp -R starter services

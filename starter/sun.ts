@@ -1,1 +1,1 @@
-export { default } from "../integrations/sun.ts";
+export { default } from "nodematron/integrations/sun.ts";

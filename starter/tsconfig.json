@@ -1,10 +1,21 @@
 // Your services' own TypeScript program: `npx tsc -p services` (in the container: `check`), and
 // what your editor uses for these files. It has the generated types of your services only
-// (services.d.ts).
+// (services.d.ts). The framework is the package `nodematron`: in the container and in a checkout
+// it is there already; for an editor on a folder of its own, see docs/getting-started.md.
 {
-  "extends": "../tsconfig.json",
-  // imports the way Bun and Node run them: an npm package in CommonJS whose types say
-  // `export default` (modbus-serial, many others) types as it runs
-  "compilerOptions": { "module": "preserve", "moduleResolution": "bundler" },
+  "compilerOptions": {
+    "target": "es2023",
+    // imports the way Bun and Node run them: an npm package in CommonJS whose types say
+    // `export default` (modbus-serial, many others) types as it runs
+    "module": "preserve",
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "strict": true,
+    "erasableSyntaxOnly": true,
+    "noImplicitAny": false,
+    "skipLibCheck": true,
+    "types": ["node"]
+  },
   "include": ["."]
 }

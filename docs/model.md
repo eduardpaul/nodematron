@@ -204,4 +204,4 @@ compile errors (`test/types-check.ts` keeps them so). Inside a service, `defineS
 own state, store, events, settings, `local` and command arguments without generation; a call's
 result is typed from the target's `returns`; `CtxOf<typeof service>` types helpers, and
 `Providing<"light">` the services of a contract. In tests, typed results are opt-in:
-`declare module "../runtime/testing.ts" { interface HarnessConfig { typed: true } }`.
+`declare module "nodematron/runtime/testing.ts" { interface HarnessConfig { typed: true } }`.

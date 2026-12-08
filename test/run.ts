@@ -13,6 +13,7 @@
 //      TEST_TIMELINE=n|all|0 how many messages a failing test shows (30).
 // Exits 1 when a test fails or when nothing matches the filters.
 
+import "../runtime/pin.ts"; // first: `nodematron` imports are this framework (runtime/pin.ts)
 import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync, readdirSync, statSync, watch } from "node:fs";
 import { join, relative, resolve } from "node:path";

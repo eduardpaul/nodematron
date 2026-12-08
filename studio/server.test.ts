@@ -121,8 +121,15 @@ async function world(opts: { token?: string; httpHost?: string } = {}) {
 test("the studio lists the services with their files, status and the graph of the house", async () => {
   const w = await world();
   try {
+    // a built-in run by a one-line file, by the framework's package name: drawn from its code
+    writeFileSync(
+      join(w.dir, "trace.ts"),
+      'export { default } from "nodematron/integrations/trace.ts";\n',
+    );
     const r = await w.req("GET", "/studio/api/services");
     assert.equal(r.status, 200);
+    const tr = r.body.files.find((f: any) => f.path === "trace.ts");
+    assert.equal(tr.runs, "integrations/trace.ts");
     const p = r.body.services.find((s: any) => s.id === "patterns");
     assert.equal(p.file, "patterns.ts");
     assert.equal(p.status, "online");

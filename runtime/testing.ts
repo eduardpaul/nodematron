@@ -2,7 +2,7 @@
 // so a test of "5 minutes after the doorbell, at night" runs in milliseconds, the same every
 // time, with no broker, network or device. Tests live next to the service: services/x.test.ts.
 //
-//   import { test, harness, assert } from "../runtime/testing.ts";
+//   import { test, harness, assert } from "nodematron/runtime/testing.ts";
 //   import porch from "./porch.ts";
 //
 //   test("the doorbell lights the entrance at night", async () => {
@@ -33,7 +33,7 @@ import type { Transports, UdpFrom, UdpSocket, WsConn, WsOptions } from "./transp
 export { assert };
 
 /** Typed results for t.state, t.call and t.events (from the generated types), when a services
- * directory asks for them: `declare module "../runtime/testing.ts" { interface HarnessConfig {
+ * directory asks for them: `declare module "nodematron/runtime/testing.ts" { interface HarnessConfig {
  * typed: true } }` in a .d.ts of its own. Off by default: existing tests keep compiling. */
 // biome-ignore lint/suspicious/noEmptyInterface: an interface, so a services directory can merge into it
 export interface HarnessConfig {}
