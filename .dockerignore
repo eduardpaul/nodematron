@@ -12,6 +12,8 @@ services
 secrets
 credentials
 settings*.json
+*.backup.json
+data
 *.local.json
 .env
 .env.*

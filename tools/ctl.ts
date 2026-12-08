@@ -6,16 +6,31 @@
 //                                          path: a field, e.g. zones.entrada
 //   ctl timers [id]                        pending durable timers and schedules, soonest first
 //   ctl call <id> <cmd> [json | k=v …]     runs a command (as the owner); exits 1 if it is refused
-//   ctl why <id> | why mqtt:<topic>        the causes of its state, newest first (the trace service)
+//   ctl why <id> | why mqtt:<topic> [--at <when>]
+//                                          the causes of its state, newest first (the trace service);
+//                                          --at: as it was then
+//   ctl trace [id | mqtt:<filter>] [--from <when>] [--to <when>] [--limit 200]
+//                                          what the trace service kept of a span of time (the last
+//                                          hour unless it says), oldest first. <when>: 03:10 (today,
+//                                          or yesterday when that is still ahead), 2h (ago), or a
+//                                          date and time (2026-12-08T03:10)
 //   ctl watch [id | mqtt:<filter>] [--for 30s] [--all]
 //                                          live: each message with who sent it and what caused it;
 //                                          an id: its topics, what it sends and its inputs
 //   ctl emit <id> <event> [json | k=v …]   an event, as if <id> had emitted it
 //   ctl pub <topic> [payload] [--retain]   a raw message (zigbee2mqtt/…, hap/…); "" --retain clears
 //   ctl forget <id>                        clears what a service that is gone left (state, $store, $meta…)
+//   ctl backup [file | -]                  every service's state and $store (settings, durable timers,
+//                                          notices waiting) into one JSON file (default
+//                                          <root>-<time>.backup.json; -: printed). Safe while it runs.
+//   ctl restore <file | -> [--only a,b] [--dry-run]
+//                                          puts them back on the broker. Stop the runtime first: a
+//                                          service that runs is refused (its memory would overwrite
+//                                          what is restored). --dry-run only says what would change.
 //   ctl health | stats [runtime] | tools | types [out]
 // Env: BROKER (mqtt://127.0.0.1:1883), ROOT (home), BROKER_USERNAME + secret BROKER_PASSWORD. Exit: 0 ok, 1 refused or unhealthy, 2 usage,
 // not found or no broker. Tested in memory: test/unit/ctl.test.ts.
+import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Bus, type Msg, matches } from "../runtime/bus.ts";
@@ -24,9 +39,11 @@ import { writeTypes } from "../runtime/host.ts";
 import { toolsFromMeta } from "../runtime/tools.ts";
 
 const USAGE = `ctl ls | describe <id> | state <id> [path] | store <id> [path] | timers [id]
-    call <id> <cmd> [json | k=v …] | why <id> | why mqtt:<topic>
+    call <id> <cmd> [json | k=v …] | why <id> | why mqtt:<topic> [--at <when>]
+    trace [id | mqtt:<filter>] [--from <when>] [--to <when>] [--limit 200]
     watch [id | mqtt:<filter>] [--for 30s] [--all] | emit <id> <event> [json | k=v …]
     pub <topic> [payload] [--retain] | forget <id> | health | stats [runtime] | tools | types [out]
+    backup [file | -] | restore <file> [--only a,b] [--dry-run]
 env: BROKER (mqtt://127.0.0.1:1883), ROOT (home), BROKER_USERNAME (+ secret BROKER_PASSWORD)`;
 
 /** A mistake of the caller (exit 2): unknown service, bad arguments. */
@@ -59,6 +76,39 @@ const duration = (ms: number) => {
         .map(([n, u]) => `${n}${u}`)
         .join(" ");
 };
+/** A time someone types: 03:10 or 03:10:30 (today; yesterday when that is still ahead), 2h (that
+ * long ago), or a date and time (2026-12-08T03:10, also with a space; a date alone is its start).
+ * `after`: the start of the span this time ends (--from before --to): a time of day still ahead
+ * stays today's when yesterday's would end the span before it starts. */
+export function parseWhen(text: string, now = Date.now(), after?: number): number {
+  const hm = /^([01]?\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/.exec(text);
+  if (hm) {
+    const d = new Date(now);
+    d.setHours(+hm[1], +hm[2], +(hm[3] ?? 0), 0);
+    const today = d.getTime();
+    d.setDate(d.getDate() - 1); // the same time of day, also across a clock change
+    const yesterday = d.getTime();
+    return today > now && !(after !== undefined && yesterday < after) ? yesterday : today;
+  }
+  if (/^\d+(\.\d+)?(ms|s|m|h|d)$/.test(text)) return now - parseDuration(text);
+  // local time, like the rest: a date alone would be read as UTC
+  const at = Date.parse(
+    /^\d{4}-\d\d-\d\d$/.test(text) ? `${text}T00:00` : text.replace(/^(\d{4}-\d\d-\d\d) /, "$1T"),
+  );
+  if (Number.isNaN(at))
+    throw new Usage(`"${text}" is not a time: 03:10, 2h (ago) or 2026-12-08T03:10`);
+  return at;
+}
+
+/** A backup: every service's state and store, as plain JSON. */
+export type Backup = {
+  nodematron: "backup";
+  version: 1;
+  root: string;
+  at: string;
+  services: Record<string, { state?: any; store?: any }>;
+};
+
 const pick = (v: any, path?: string) =>
   path ? path.split(".").reduce((o, k) => (o == null ? undefined : o[k]), v) : v;
 
@@ -123,11 +173,16 @@ export async function ctl(
   argv: string[],
   out: (line: string) => void = (l) => console.log(l),
 ): Promise<number> {
-  const flags = new Set<string>(argv.filter((a) => a === "--all" || a === "--retain"));
-  const forAt = argv.indexOf("--for");
-  const words = argv.filter(
-    (a, i) => !flags.has(a) && i !== forAt && !(forAt >= 0 && i === forAt + 1),
-  );
+  // flags anywhere in the line: some stand alone, some take the next word
+  const flags = new Set<string>(),
+    opt: Record<string, string> = {},
+    words: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    if (["--all", "--retain", "--dry-run"].includes(argv[i])) flags.add(argv[i]);
+    else if (["--for", "--at", "--from", "--to", "--limit", "--only"].includes(argv[i]))
+      opt[argv[i]] = argv[++i] ?? "";
+    else words.push(argv[i]);
+  }
   const [cmd, a, b, ...rest] = words;
   const T = (id: string, x: string) => `${root}/${id}/${x}`;
   const retained = async (topic: string) => {
@@ -175,7 +230,7 @@ export async function ctl(
   };
 
   try {
-    const forMs = forAt >= 0 ? parseDuration(argv[forAt + 1] || "?") : null;
+    const forMs = opt["--for"] !== undefined ? parseDuration(opt["--for"] || "?") : null;
     if (cmd === "ls") {
       for (const m of await metas())
         out(
@@ -280,26 +335,63 @@ export async function ctl(
       show(r);
       return r?.ok ? 0 : 1;
     } else if (cmd === "why") {
-      if (!a) throw new Usage(`ctl why <id> | why mqtt:<topic>`);
+      if (!a) throw new Usage(`ctl why <id> | why mqtt:<topic> [--at <when>]`);
       if (!a.startsWith("mqtt:")) await need(a);
       if (!(await retained(T("trace", "$meta"))))
         throw new Usage(
           `why needs the trace service (integrations/trace.ts, re-exported by your services directory) running under ${root}/`,
         );
-      const r = await call(
-        "trace",
-        "why",
-        a.startsWith("mqtt:") ? { topic: a.slice(5) } : { service: a },
-      );
+      const at = opt["--at"] !== undefined ? parseWhen(opt["--at"]) : null;
+      const r = await call("trace", "why", {
+        ...(a.startsWith("mqtt:") ? { topic: a.slice(5) } : { service: a }),
+        ...(at !== null ? { at: new Date(at).toISOString() } : {}),
+      });
       if (!r?.ok) {
         show(r);
         return 1;
       }
+      const what = a.startsWith("mqtt:") ? a.slice(5) : `${a}'s state`;
       out(
         r.value.length
           ? r.value.map((l: string, i: number) => `${i ? "  ← " : ""}${l}`).join("\n")
-          : `trace has not seen ${a.startsWith("mqtt:") ? a.slice(5) : `${a}'s state`} change since it started`,
+          : at !== null
+            ? `trace has nothing on ${what} at or before ${clock(at, false)}`
+            : `trace has not seen ${what} change (it keeps what happened since it started, or as far back as its disk goes)`,
       );
+    } else if (cmd === "trace") {
+      if (a && !a.startsWith("mqtt:")) await need(a);
+      if (!(await retained(T("trace", "$meta"))))
+        throw new Usage(
+          `trace needs the trace service (integrations/trace.ts, re-exported by your services directory) running under ${root}/`,
+        );
+      const since = opt["--from"] !== undefined ? parseWhen(opt["--from"]) : undefined;
+      const to = opt["--to"] !== undefined ? parseWhen(opt["--to"], Date.now(), since) : Date.now();
+      const from = since ?? to - 3600e3;
+      const limit = opt["--limit"] !== undefined ? Number(opt["--limit"]) : 200;
+      if (!Number.isInteger(limit) || limit < 1)
+        throw new Usage(`--limit ${opt["--limit"]}: give a number of messages`);
+      const r = await call("trace", "query", {
+        from: new Date(from).toISOString(),
+        to: new Date(to).toISOString(),
+        limit,
+        ...(a?.startsWith("mqtt:") ? { topic: a.slice(5) } : a ? { service: a } : {}),
+      });
+      if (!r?.ok) {
+        show(r);
+        return 1;
+      }
+      const local = (t: string) =>
+        (t.startsWith(`${root}/`) ? t.slice(root.length + 1) : t).replace(/^\$reply\/.*/, "$reply");
+      const topics = new Map<string, string>(
+        r.value.entries.map((e: any) => [e.id, local(e.topic)]),
+      );
+      if (r.value.more) out(`… older ones left out (--limit ${limit})`);
+      for (const e of r.value.entries)
+        out(
+          `${clock(e.at)}  ${String(e.src || e.by || (e.id.startsWith("ext-") ? "outside" : "-")).padEnd(18)} ${local(e.topic)}  ${e.payload === "" ? "(empty)" : short(e.payload)}${e.cause ? `  ← ${topics.get(e.cause) ?? "(earlier)"}${e.answer ? " (taken as its answer)" : ""}` : ""}`,
+        );
+      if (!r.value.entries.length)
+        out(`nothing traced between ${clock(from, false)} and ${clock(to, false)}`);
     } else if (cmd === "watch" || cmd === "tail") {
       const filters = [`${root}/#`];
       let mine = (_m: Msg) => true;
@@ -383,6 +475,121 @@ export async function ctl(
       for (const t of there) bus.publish(t, null, { retain: true });
       await bus.sync();
       out(`cleared ${there.map((t) => t.slice(root.length + 1)).join(", ")}`);
+    } else if (cmd === "backup" || cmd === "restore") {
+      // what a service keeps on the broker: its state and its $store, by its id (the topic between
+      // the root and the last part). Runtime and reply topics are not a service's.
+      const now = new Map<string, { state?: any; store?: any }>();
+      const status = new Map<string, string>(),
+        runtimeOf = new Map<string, string>();
+      bus.subscribe(`${root}/#`, (m) => {
+        const rest = m.topic.slice(root.length + 1);
+        const i = rest.lastIndexOf("/");
+        const id = rest.slice(0, i),
+          part = rest.slice(i + 1);
+        if (i < 1 || id.startsWith("$") || !m.retain) return;
+        if (part === "$status") status.set(id, m.text);
+        else if (part === "$meta") runtimeOf.set(id, m.payload?.runtime);
+        else if (
+          (part === "state" || part === "$store") &&
+          m.payload &&
+          typeof m.payload === "object"
+        )
+          now.set(id, { ...now.get(id), [part === "state" ? "state" : "store"]: m.payload });
+      });
+      await bus.sync();
+      if (cmd === "backup") {
+        const services = Object.fromEntries([...now].sort(([x], [y]) => x.localeCompare(y)));
+        if (!now.size)
+          throw new Usage(`nothing retained under ${root}/ (is this the broker? ROOT=…)`);
+        const at = new Date();
+        const backup: Backup = {
+          nodematron: "backup",
+          version: 1,
+          root,
+          at: at.toISOString(),
+          services,
+        };
+        const text = JSON.stringify(backup, null, 1);
+        if (a === "-") out(text);
+        else {
+          const file =
+            a ||
+            `${root}-${at.getFullYear()}${pad2(at.getMonth() + 1)}${pad2(at.getDate())}-${pad2(at.getHours())}${pad2(at.getMinutes())}${pad2(at.getSeconds())}.backup.json`;
+          // settings, chat ids and addresses are in there: for its owner only
+          try {
+            writeFileSync(file, `${text}\n`, { mode: 0o600 });
+          } catch (e: any) {
+            throw new Usage(`${file}: ${e.message} (ctl backup - prints it instead)`);
+          }
+          const timers = [...now.values()].reduce(
+            (n, s) => n + Object.keys(s.store?.$timers || {}).length,
+            0,
+          );
+          out(
+            `${file}: ${now.size} services, ${timers} timers, ${Math.ceil(text.length / 1024)} kB`,
+          );
+        }
+      } else {
+        if (!a) throw new Usage(`ctl restore <file> [--only a,b] [--dry-run]`);
+        let backup: Backup;
+        try {
+          // "-": from standard input (docker compose run -T … ctl restore - < house.backup.json)
+          backup = JSON.parse(readFileSync(a === "-" ? 0 : a, "utf8"));
+        } catch (e: any) {
+          throw new Usage(`${a}: ${e.message}`);
+        }
+        if (backup?.nodematron !== "backup" || backup.version !== 1 || !backup.services)
+          throw new Usage(`${a} is not a backup made by ctl backup (version 1)`);
+        const only = opt["--only"]
+          ?.split(",")
+          .map((x) => x.trim())
+          .filter(Boolean);
+        if (only && !only.length) throw new Usage(`--only: which services? (--only a,b)`);
+        const missing = (only || []).filter((id) => !backup.services[id]);
+        if (missing.length) throw new Usage(`not in ${a}: ${missing.join(", ")}`);
+        const ids = (only || Object.keys(backup.services)).sort();
+        // a service that runs has its store in memory and writes it back: what is restored under
+        // it would be gone at its next change
+        for (const rt of new Set(runtimeOf.values()))
+          if (rt) bus.subscribe(`${root}/$runtime/${rt}/status`, () => {});
+        await bus.sync();
+        const running = ids.filter(
+          (id) =>
+            ["online", "starting"].includes(status.get(id) ?? "") &&
+            bus.retained.get(`${root}/$runtime/${runtimeOf.get(id)}/status`)?.text !== "offline",
+        );
+        if (running.length && !flags.has("--dry-run"))
+          throw new Usage(
+            `${running.length === ids.length ? "the services run" : `${running.join(", ")} run${running.length > 1 ? "" : "s"}`}: stop the runtime first (a running service would overwrite what is restored)${running.length === ids.length ? "" : `, or restore the others with --only ${ids.filter((id) => !running.includes(id)).join(",")}`}`,
+          );
+        const same = (x: any, y: any) => JSON.stringify(x) === JSON.stringify(y);
+        let changed = 0;
+        for (const id of ids) {
+          const want = backup.services[id],
+            have = now.get(id);
+          const parts = (["state", "store"] as const).filter(
+            (k) => want[k] !== undefined && !same(want[k], have?.[k]),
+          );
+          if (!parts.length) continue;
+          changed++;
+          out(
+            `${id.padEnd(28)} ${have ? parts.map((k) => (k === "store" ? "$store" : k)).join(", ") : "not on the broker"}${flags.has("--dry-run") ? "" : ": restored"}`,
+          );
+          if (flags.has("--dry-run")) continue;
+          for (const k of parts)
+            bus.publish(T(id, k === "store" ? "$store" : "state"), JSON.stringify(want[k]), {
+              retain: true,
+              props: { "x-by": "ctl" },
+            });
+        }
+        await bus.sync();
+        const others = [...now.keys()].filter((id) => !backup.services[id]);
+        out(
+          `${flags.has("--dry-run") ? "would restore" : "restored"} ${changed} of ${ids.length} services from ${backup.at}${backup.root !== root ? ` (made under ${backup.root}/, put under ${root}/)` : ""}; ${ids.length - changed} already as in the backup${others.length ? `; not in it, left as they are: ${others.join(", ")}` : ""}`,
+        );
+        if (changed && !flags.has("--dry-run"))
+          out(`start the runtime: timers that came due meanwhile fire once`);
+      }
     } else if (cmd === "health") {
       // every service: status, its runtime's status, errors and failing watchdogs (from $status,
       // $health, $runtime/+/status; a watchdog's limit from $meta)

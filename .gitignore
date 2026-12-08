@@ -17,6 +17,10 @@ credentials/
 *.local.json
 settings*.json
 !.vscode/settings.json
+# `ctl backup`: every service's state, settings and store
+*.backup.json
+# the trace's hours when DATA_DIR is ./data
+/data/
 flows_cred*.json
 # a Node-RED export (flows, function nodes) is the house's code and addresses
 flows*.json

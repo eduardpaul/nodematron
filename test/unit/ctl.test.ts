@@ -1,10 +1,15 @@
 // ctl, the terminal tool (tools/ctl.ts), against the in-memory broker: what each command shows,
 // its exit codes, and its errors.
 
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { journal, memoryFiles } from "../../integrations/lib/journal.ts";
+import trace from "../../integrations/trace.ts";
 import { Bus } from "../../runtime/bus.ts";
 import { defineService } from "../../runtime/host.ts";
 import { assert, type Harness, harness, test } from "../../runtime/testing.ts";
-import { ctl, parseArgs, specText } from "../../tools/ctl.ts";
+import { type Backup, ctl, parseArgs, parseWhen, specText } from "../../tools/ctl.ts";
 
 const garden = defineService({
   id: "garden",
@@ -178,6 +183,139 @@ test("ctl forget: clears what a service that is gone left behind, never one that
   assert.equal(r.code, 0);
   assert.match(r.out, /cleared garden\/state, garden\/\$meta, garden\/\$status/);
   assert.equal(t.retained("home/garden/state"), undefined);
+});
+
+test("ctl why --at and ctl trace: the causes of a state as it was, and a span of time from the durable trace", async () => {
+  const t = await harness({ at: "2026-12-08T21:00:00Z", env: { DATA_DIR: "/data" } });
+  t.swap(journal, "files", memoryFiles());
+  await t.start(trace);
+  await t.start(garden);
+  await t.call("garden", "light", { on: true });
+  await t.advance("3m"); // its timer switches it off
+  await t.restart({ downFor: "2h" });
+  const now = await run(t, "why", "garden");
+  assert.equal(now.code, 0);
+  assert.match(now.out, /^home\/garden\/state {2}\{"on":false/);
+  assert.match(
+    now.out,
+    /\n {2}← home\/garden\/cmd\/light {2}\{"on":true\}/,
+    "what armed the timer",
+  );
+  const then = await run(t, "why", "garden", "--at", "121m");
+  assert.match(then.out, /^home\/garden\/state {2}\{"on":true.*\n {2}← home\/garden\/cmd\/light/);
+  const before = await run(t, "why", "garden", "--at", "2026-12-01T10:00");
+  assert.match(before.out, /trace has nothing on garden's state at or before/);
+
+  const span = await run(t, "trace", "garden", "--from", "3h");
+  assert.equal(span.code, 0);
+  const lines = span.out.split("\n").filter((l) => / garden\/(cmd|state|event)/.test(l));
+  assert.match(lines[0], /^2026-12-08 \d\d:00:00\.\d{3} {2}garden +garden\/state {2}\{"on":false/);
+  assert.match(lines[1], / - +garden\/cmd\/light {2}\{"on":true\}$/);
+  assert.match(lines[2], /garden +garden\/state {2}\{"on":true.*← garden\/cmd\/light$/);
+  assert.ok(lines.some((l) => /garden\/event\/switched/.test(l)));
+  assert.match(
+    (await run(t, "trace", "mqtt:home/garden/cmd/#", "--from", "3h", "--limit", "1")).out,
+    /garden\/cmd\/light/,
+  );
+  assert.match(
+    (await run(t, "trace", "garden", "--from", "2026-12-01T10:00", "--to", "2026-12-01T11:00")).out,
+    /^nothing traced between 2026-12-01 \d\d:00:00 and 2026-12-01 \d\d:00:00$/,
+  );
+  const bad = await run(t, "trace", "garden", "--from", "yesterday-ish");
+  assert.equal(bad.code, 2);
+  assert.match(bad.out, /"yesterday-ish" is not a time/);
+  assert.equal((await run(t, "trace", "garden", "--limit", "many")).code, 2);
+});
+
+test("ctl's times: a time of day is today's, or yesterday's when still ahead; a duration is that long ago", () => {
+  const now = new Date(2026, 11, 8, 10, 30, 0).getTime();
+  assert.equal(parseWhen("03:10", now), new Date(2026, 11, 8, 3, 10, 0).getTime());
+  assert.equal(parseWhen("23:05:30", now), new Date(2026, 11, 7, 23, 5, 30).getTime());
+  assert.equal(parseWhen("2h", now), now - 2 * 3600e3);
+  assert.equal(parseWhen("2026-12-01 03:10", now), new Date(2026, 11, 1, 3, 10, 0).getTime());
+  assert.equal(parseWhen("2026-12-01T03:10:00Z", now), Date.parse("2026-12-01T03:10:00Z"));
+  assert.equal(parseWhen("2026-12-01", now), new Date(2026, 11, 1).getTime(), "a date: its start");
+  assert.throws(() => parseWhen("soon", now), /not a time/);
+  assert.throws(() => parseWhen("25:99", now), /not a time/);
+  // a span around now (--from 10:00 --to 11:00 at 10:30) ends today, not yesterday before it starts
+  const from = parseWhen("10:00", now);
+  assert.equal(parseWhen("11:00", now, from), new Date(2026, 11, 8, 11, 0, 0).getTime());
+  assert.equal(parseWhen("11:00", now), new Date(2026, 11, 7, 11, 0, 0).getTime());
+  assert.equal(
+    parseWhen("11:00", now, parseWhen("2d", now)),
+    new Date(2026, 11, 7, 11, 0, 0).getTime(),
+    "yesterday's when the span started before it",
+  );
+});
+
+test("ctl backup and restore: state, settings and durable timers go to a file and come back; never under a service that runs", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ctl-backup-"));
+  const file = join(dir, "house.backup.json");
+  const stop = async (t: Harness, id: string) =>
+    t.host.instances.get(id)!.stop({ status: "offline" });
+  try {
+    const t = await harness({ settings: { garden: { minutes: 5 } } });
+    await t.start(garden);
+    await t.call("garden", "light", { on: true });
+    const made = await run(t, "backup", file);
+    assert.equal(made.code, 0);
+    assert.match(made.out, /house\.backup\.json: \d+ services, 1 timers, \d+ kB$/);
+    assert.equal(statSync(file).mode & 0o077, 0, "settings and addresses: for its owner only");
+    const backup: Backup = JSON.parse(readFileSync(file, "utf8"));
+    assert.deepEqual(backup.services.garden.state, { on: true, zones: { front: { level: 1 } } });
+    assert.equal(backup.services.garden.store.$settings.minutes, 5);
+    assert.ok(backup.services.garden.store.$timers.off.at > Date.now());
+    assert.deepEqual(JSON.parse((await run(t, "backup", "-")).out).services, backup.services);
+    const nowhere = await run(t, "backup", join(dir, "no-such-dir", "x.backup.json"));
+    assert.equal(nowhere.code, 2, "a file that cannot be written is said, not thrown");
+    assert.match(nowhere.out, /no-such-dir/);
+
+    // the house goes on: another setting, the light off, its timer gone
+    await t.settings("garden", { minutes: 30 });
+    await t.call("garden", "light", { on: false });
+    const refused = await run(t, "restore", file);
+    assert.equal(refused.code, 2);
+    assert.match(refused.out, /stop the runtime first/);
+    assert.equal(t.state("garden").on, false, "nothing was written");
+    const dry = await run(t, "restore", file, "--dry-run");
+    assert.equal(dry.code, 0);
+    assert.match(dry.out, /^garden +state, \$store$/m);
+    assert.match(dry.out, /would restore 1 of \d+ services/);
+
+    await stop(t, "garden");
+    const r = await run(t, "restore", file, "--only", "garden");
+    assert.equal(r.code, 0);
+    assert.match(r.out, /^garden +state, \$store: restored$/m);
+    assert.match(r.out, /restored 1 of 1 services from 20/);
+    assert.match(r.out, /timers that came due meanwhile fire once/);
+    assert.match(
+      (await run(t, "restore", file, "--only", "garden")).out,
+      /restored 0 of 1.*1 already as/,
+    );
+    await t.start(garden);
+    assert.equal(t.state("garden").on, true);
+    assert.equal(t.store("garden").$settings.minutes, 5);
+    await t.advance("5m");
+    assert.equal(t.state("garden").on, false, "the restored timer fired");
+
+    // into a house that lost its broker: nothing there, everything comes back
+    const fresh = await harness();
+    const back = await run(fresh, "restore", file);
+    assert.equal(back.code, 0);
+    assert.match(back.out, /^garden +not on the broker: restored$/m);
+    await fresh.start(garden);
+    assert.equal(fresh.state("garden").on, true);
+    assert.equal(fresh.store("garden").$settings.minutes, 5);
+
+    assert.equal((await run(t, "restore", file, "--only", "nobody")).code, 2);
+    assert.equal((await run(t, "restore", file, "--only")).code, 2, "--only without a service");
+    writeFileSync(file, '{"some":"json"}');
+    assert.match((await run(t, "restore", file)).out, /is not a backup made by ctl backup/);
+    assert.equal((await run(t, "restore", join(dir, "none.json"))).code, 2);
+    assert.equal((await run(t, "restore")).code, 2);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("ctl: unknown commands print the usage with exit 2; why without the trace service says so", async () => {

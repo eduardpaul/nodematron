@@ -55,6 +55,9 @@ services:
         target: /run/secrets
         read_only: true
         bind: { create_host_path: false }
+      # what the trace service keeps on disk (DATA_DIR): a week of the house's messages by default
+      # (its settings keepDays and maxMb). Nothing else is in it; it can be thrown away.
+      - nodematron-data:/app/data
     # The container runs as uid 1000 (bun). If ./services belongs to another uid, run as that one:
     # user: "1001:1001"
     ports:
@@ -68,7 +71,8 @@ services:
       - source: mosquitto-conf
         target: /mosquitto/config/mosquitto.conf
     volumes:
-      # the retained messages: every service's state, store and durable timers. Back this up.
+      # the retained messages: every service's state, store and durable timers. Back them up:
+      #   docker compose exec -T nodematron ctl backup - > house.backup.json
       - mosquitto-data:/mosquitto/data
     # Only if something outside Docker talks MQTT to it (Zigbee2MQTT, a phone, ctl on this machine);
     # beyond 127.0.0.1, add users first (mosquitto-conf below):
@@ -95,3 +99,4 @@ configs:
 
 volumes:
   mosquitto-data:
+  nodematron-data:

@@ -531,19 +531,61 @@ declare module "nodematron" {
         };
       };
     };
-    /** Trace: Why did something happen: follows x-cause back. */
+    /** Trace: Why did something happen: follows each message's cause back, also at a past time. Kept on disk when the runtime has a DATA_DIR. */
     "trace": {
       kind: "service";
       provides: never;
       state: {
-        kept: number;
+        bytes: number;
+        durable: boolean;
+        /** why the disk could not be written */
+        error: string | null;
+        /** how far back the disk goes (ISO 8601) */
+        since: string | null;
       };
       commands: {
-        /** The chain of causes of a service's last state (or of a topic) */
+        /** The messages of a span of time, oldest first: the last hour unless `from` and `to` say; the newest `limit` of them */
+        query: { args: {
+          /** text in the topic or the payload */
+          contains?: string;
+          from?: string;
+          /** 1..5000 */
+          limit?: number;
+          /** its topics and what it sent */
+          service?: string;
+          to?: string;
+          /** an MQTT filter (home/porch/#) */
+          topic?: string;
+        }; returns: {
+          entries: Array<{
+            answer?: boolean;
+            /** (ms) */
+            at: number;
+            by?: string;
+            cause?: string;
+            id: string;
+            payload: string;
+            src?: string;
+            topic: string;
+          }>;
+          more: boolean;
+        } };
+        /** Settings: give the ones to change (null: back to the default); answers them all. A change restarts the service, unless the setting is live. */
+        settings: { args: {
+          /** MQTT filters outside the root that are traced too */
+          foreign?: Array<string> | null;
+          /** How many days of trace stay on disk 1.. */
+          keepDays?: number | null;
+          /** At most this much disk (MB): the oldest hours go first 1.. */
+          maxMb?: number | null;
+        }; returns: any };
+        /** The chain of causes of a service's state (or of a topic's last message), newest first; `at`: as it was then */
         why: { args: {
+          /** a past time (ISO 8601) */
+          at?: string;
           service?: string;
           topic?: string;
-        }; returns: any };
+        }; returns: Array<string> };
       };
       events: {};
     };

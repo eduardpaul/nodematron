@@ -20,6 +20,10 @@
 //                    $runtime/<id>/status says it (default: each service's $status reads "offline")
 //   TYPES_OUT        write the services' TypeScript types there, e.g. services/services.d.ts (the
 //                    studio reads <servicesDir>/services.d.ts when TYPES_OUT is not set)
+//   DATA_DIR         a directory for what does not fit a retained message and must outlive a
+//                    restart: the trace service's hours (<DATA_DIR>/trace/<ROOT>/). Without it the
+//                    trace is in memory only. State, store and timers are never there: the broker
+//                    has them.
 //   SETTINGS_FILE    JSON { "<service>": { "<setting>": value } }: first values for settings nobody
 //                    has set yet (a new install, tests). The house's configuration lives in the
 //                    app (each service's settings, in its $store): this only seeds it.

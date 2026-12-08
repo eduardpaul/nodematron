@@ -26,6 +26,9 @@ Environment=TYPES_OUT=services/services.d.ts
 Environment=LOG_TIME=0
 Environment=HTTP_PORT=8780
 Environment=HTTP_HOST=127.0.0.1
+# What the trace service keeps on disk (a week of messages by default); without it, in memory only
+# StateDirectory=nodematron
+# Environment=DATA_DIR=/var/lib/nodematron
 # To shadow another system first (Node-RED) without acting on anything: MQTT outside ROOT and
 # HTTP POSTs are only logged
 # Environment=DRY_RUN=1
