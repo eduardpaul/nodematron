@@ -420,6 +420,12 @@ export interface Ctx<
   notify(text: string, opts?: NotifyOptions): Promise<Sent>;
   /** Starts a child service (an integration's devices): stopped with its parent. */
   provide(spec: ServiceSpec): Promise<void>;
+  /** Stops a child it provided, for good: no longer advertised ($meta and $status cleared). */
+  unprovide(id: string): Promise<void>;
+  /** The children it provides, as a whole list (a device list, a setting): new ones start, running
+   * ones stay, and the ones no longer listed (also from before a restart) stop being advertised.
+   * One that does not start is in `failed`, and is tried again by the next call. */
+  provideAll(specs: ServiceSpec[]): Promise<{ failed: { id: string; error: string }[] }>;
   mqtt: {
     publish(
       topic: string,

@@ -66,3 +66,30 @@ test("a set nobody confirms answers confirmed: false after confirmMs", async () 
   });
   assert.equal(r.confirmed, false);
 });
+
+test("an unpaired device stops being advertised at once; its state stays; paired again, it is back", async () => {
+  const t = await harness();
+  await t.publish("zigbee2mqtt/bridge/devices", devices, { retain: true });
+  await t.start(z2m);
+  assert.equal(t.retained("home/device/garden-light/$status"), "online");
+  const without = devices.filter((d: any) => d.friendly_name !== "garden-light");
+  await t.publish("zigbee2mqtt/bridge/devices", without, { retain: true });
+  assert.equal(t.retained("home/device/garden-light/$status"), undefined);
+  assert.equal(t.retained("home/device/garden-light/$meta"), undefined);
+  assert.ok(!t.state("z2m").devices.includes("garden-light"));
+  assert.equal(t.retained("home/device/porch-light/$status"), "online", "the others run on");
+  await t.publish("zigbee2mqtt/bridge/devices", devices, { retain: true });
+  assert.equal(t.retained("home/device/garden-light/$status"), "online");
+});
+
+test("a device unpaired while the runtime was down is no longer advertised once it is back", async () => {
+  const t = await harness();
+  await t.publish("zigbee2mqtt/bridge/devices", devices, { retain: true });
+  await t.start(z2m);
+  const without = devices.filter((d: any) => d.friendly_name !== "garden-light");
+  await t.restart({ services: [] });
+  await t.publish("zigbee2mqtt/bridge/devices", without, { retain: true });
+  await t.start(z2m);
+  assert.equal(t.retained("home/device/garden-light/$meta"), undefined);
+  assert.equal(t.retained("home/device/garden-light/$status"), undefined);
+});

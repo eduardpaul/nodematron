@@ -414,7 +414,7 @@ export class Instance {
       if (from < this.spec.storeVersion) {
         if (!this.spec.migrate)
           throw new Error(`storeVersion ${this.spec.storeVersion} without migrate()`);
-        const { $timers, $settings, $seeded, $watchdogs, $outbox } = this.store;
+        const { $timers, $settings, $seeded, $watchdogs, $outbox, $children } = this.store;
         const migrated = this.spec.migrate(structuredClone(this.store), from) || {};
         // a migration may move a store value into a setting (tuning that was kept in the store)
         const moved = migrated.$settings && typeof migrated.$settings === "object";
@@ -425,6 +425,7 @@ export class Instance {
           $seeded,
           $watchdogs,
           $outbox,
+          $children,
         };
         for (const k of Object.keys(this.store))
           if (this.store[k] === undefined) delete this.store[k];
@@ -808,6 +809,22 @@ export class Instance {
       this.log.warn(
         `stopping: ${[...pending].join(", ")} still running after ${limit / 1000} s: going on without ${pending.size > 1 ? "them" : "it"}`,
       );
+  }
+
+  /** Stops a child it provided and stops advertising it ($meta, $status cleared, its will ended);
+   * its state and $store stay. Also for a child of an earlier run that is not running now. */
+  async dropChild(id: string) {
+    const i = this.children.findIndex((c) => c.id === id);
+    if (i >= 0) {
+      const [child] = this.children.splice(i, 1);
+      await child.stop();
+      if (this.host.instances.get(id) === child) this.host.instances.delete(id);
+    } else if (this.host.instances.get(id)) return; // someone else's service now: not ours to clear
+    this.host.endWill(id);
+    for (const t of ["$meta", "$status"])
+      this.bus.publish(T(this.root, id, t), null, { retain: true, src: this.id });
+    this.host.onServices?.();
+    this.log.info(`no longer provides ${id}`);
   }
 
   /** The process died (tests): nothing is written, nothing more runs. */
@@ -1977,6 +1994,32 @@ export class Instance {
           host.instances.delete(spec.id);
           throw e;
         }
+      },
+      async unprovide(id: string) {
+        if (self.stopped) throw stoppedError(`unprovide ${id}`);
+        await self.dropChild(id);
+      },
+      async provideAll(specs: ServiceSpec[]) {
+        if (self.stopped) throw stoppedError("provideAll");
+        const want = new Set(specs.map((s) => s.id));
+        // what it provided before (also before a restart: kept in the store) and no longer does
+        const before = new Set<string>([
+          ...(self.store.$children || []),
+          ...self.children.map((c) => c.id),
+        ]);
+        for (const id of before) if (!want.has(id)) await self.dropChild(id);
+        const failed: { id: string; error: string }[] = [];
+        for (const spec of specs) {
+          if (self.children.some((c) => c.id === spec.id && !c.stopped)) continue;
+          try {
+            await ctx.provide(spec);
+          } catch (e) {
+            failed.push({ id: spec.id, error: errorText(e) });
+          }
+        }
+        self.store.$children = [...want].sort();
+        self.flush();
+        return { failed };
       },
       mqtt: {
         publish: (topic: string, payload: any, opts: any = {}) => {

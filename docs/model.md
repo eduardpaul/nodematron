@@ -143,6 +143,14 @@ and `ctx.notices.delete(sent)` change it later. With `durable`, a notice that fa
 respects quiet hours, and says when it is over. `home` keeps the house's facts: people, the owner,
 quiet hours, who is at home, shared addresses.
 
+## Devices a service provides
+
+`ctx.provide(spec)` starts a child service (a device of an integration), stopped with its parent.
+`ctx.provideAll(specs)` takes the whole list (a bridge's devices, a setting with one entry per
+camera): new children start, running ones stay, the ones no longer listed (also from before a
+restart) stop being advertised, and one that fails is reported and tried again by the next call.
+`ctx.unprovide(id)` stops one for good. A second device of a kind is one more entry in a list.
+
 ## Contracts
 
 `provides: ["light"]` is checked at start against the contract in `runtime/contracts.ts`

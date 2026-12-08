@@ -961,6 +961,55 @@ test("a status will that drops while the runtime lives: the broker says offline,
   assert.equal(t.retained("home/a/$status"), "online");
 });
 
+test("provideAll: a list of children; one that fails is reported and tried again; unprovide stops one for good", async () => {
+  const t = await harness();
+  let breaks = true;
+  const child = (id: string) =>
+    defineService({
+      id,
+      state: {},
+      setup() {
+        if (id === "dev/b" && breaks) throw new Error("not yet");
+      },
+    });
+  let last: any;
+  await t.start(
+    defineService({
+      id: "hub",
+      state: {},
+      commands: {
+        list: {
+          doc: "",
+          args: { ids: { type: "array", of: { type: "string" }, required: true } },
+          run: async (ctx, { ids }) => {
+            last = await ctx.provideAll(ids.map(child));
+          },
+        },
+        drop: {
+          doc: "",
+          args: { id: { type: "string", required: true } },
+          run: (ctx, { id }) => ctx.unprovide(id),
+        },
+      },
+    }),
+  );
+  await t.call("hub", "list", { ids: ["dev/a", "dev/b"] });
+  assert.deepEqual(
+    last.failed.map((f: any) => f.id),
+    ["dev/b"],
+  );
+  assert.equal(t.retained("home/dev/a/$status"), "online");
+  breaks = false;
+  await t.call("hub", "list", { ids: ["dev/a", "dev/b"] });
+  assert.deepEqual(last.failed, []);
+  assert.equal(t.retained("home/dev/b/$status"), "online");
+  await t.call("hub", "drop", { id: "dev/a" });
+  assert.equal(t.retained("home/dev/a/$status"), undefined);
+  assert.ok(!t.host.instances.has("dev/a"));
+  await t.restart();
+  assert.equal(t.retained("home/dev/a/$status"), undefined, "a will ended cleanly: no offline");
+});
+
 test("a crash (kill -9) runs no cleanup; onStop after the stop runs at once", async () => {
   const t = await harness();
   const ran = [] as string[];

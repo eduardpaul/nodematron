@@ -233,23 +233,23 @@ export default defineService({
   doc: "Turns Zigbee2MQTT's devices into device services.",
   state: { bridge: "unknown", devices: [] as string[] },
   setup(ctx) {
-    const known = new Set<string>();
     ctx.on("mqtt:zigbee2mqtt/bridge/state", (m) =>
       ctx.setState({ bridge: m.payload?.state ?? m.payload }),
     );
+    // the whole device list each time: a new device starts, an unpaired one stops being
+    // advertised, and one that does not start (it must not keep the rest from starting) is tried
+    // again with the next list
     ctx.on("mqtt:zigbee2mqtt/bridge/devices", async (m) => {
-      for (const d of m.payload || []) {
-        if (d.type === "Coordinator" || !d.definition || known.has(d.friendly_name)) continue;
-        // one device that does not start must not keep the rest from starting, and is tried
-        // again with the next device list
-        try {
-          await ctx.provide(deviceSpec(d));
-          known.add(d.friendly_name);
-        } catch (e: any) {
-          ctx.warn(`device/${d.friendly_name} did not start: ${e?.message || e}`);
-        }
-      }
-      ctx.setState({ devices: [...known].sort() });
+      const list = (m.payload || []).filter((d: any) => d.type !== "Coordinator" && d.definition);
+      const { failed } = await ctx.provideAll(list.map(deviceSpec));
+      for (const f of failed) ctx.warn(`${f.id} did not start: ${f.error}`);
+      const bad = new Set(failed.map((f) => f.id));
+      ctx.setState({
+        devices: list
+          .map((d: any) => d.friendly_name as string)
+          .filter((n: string) => !bad.has(`device/${n}`))
+          .sort(),
+      });
     });
   },
 });

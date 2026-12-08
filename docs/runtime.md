@@ -46,6 +46,11 @@ guarantee below is a test with a fake clock and an in-memory broker (`test/unit/
   at most 5 s in all; `ctx.signal` aborts, and links, loops, UDP and WebSocket transports close. A
   clean stop (SIGTERM) writes pending state and marks every service `offline`.
 - `volatile` state fields are reset when a service stops and when it starts after a crash.
+- After a `kill -9` (or a power cut) every service's `$status` reads `offline`: each has a small MQTT
+  connection whose last will says so (`STATUS_WILLS=0`: one connection, and only
+  `$runtime/<id>/status` tells). A clean stop says `offline` itself and fires no will.
+- A device unpaired, or a child no longer in its parent's list (`provideAll`), stops being advertised
+  at once; its state stays.
 
 **Watchdogs, settings, outside world**
 - Watchdogs restart a service (or call `recover`) at most once per `minRestartMs`, kept across a
@@ -91,9 +96,6 @@ The plan, in order, with what each item answers: [roadmap.md](roadmap.md).
 
 - **Broker ACLs.** Commands can declare `access: "owner"`, but the broker does not enforce who may
   publish what.
-- **Liveness of `$status` after `kill -9`.** A clean stop marks services `offline`, and `volatile`
-  state resets; after a crash only `$runtime/<id>/status` (the last will) tells, and a service's
-  `$status` stays `online` until the runtime is back.
 - **A durable trace.** `trace` keeps the last 5000 messages in memory and explains the latest state.
 - **More contracts.** `notifier`, `chat`, `device` and `light` exist; `climate` and others do not.
 - **Hot reload memory.** Each reload keeps the old module in memory; fine for editing, a process
