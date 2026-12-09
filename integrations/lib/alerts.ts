@@ -27,8 +27,9 @@ export type Alert = {
   /** When telling it (or reminding of it) last failed (the notifier was down): tried again
    * retryMs later. */
   failedAt?: number;
-  /** In a group: the group's notice, kept by one of its alerts. */
-  notice?: { sent: Sent; at: number };
+  /** In a group: the group's notice, kept by one of its alerts. `at`: when people last heard of
+   * it. `staleAt`: when bringing it up to date last failed (tried again retryMs later). */
+  notice?: { sent: Sent; at: number; staleAt?: number };
 };
 export type Alerts = Record<string, Alert>;
 export type AlertOptions = {
@@ -46,11 +47,13 @@ export type AlertOptions = {
   reminder?: (text: string) => string;
   /** After a failed telling, try again this much later (default 1 min). */
   retryMs?: number;
-  /** One notice for the whole record instead of one per alert: the title, then a line per alert.
-   * It is edited as alerts come and go, so the chat holds one notice that is true. An edit makes
-   * no sound: an alert raised more than `freshMs` (default 10 min) after the notice was sent
-   * replaces it with a new one, and so does a reminder. When the last alert clears, the title is
-   * said to be over. Keep one record per family (batteries, unreachable devices). */
+  /** One notice for the whole record instead of one per alert: the title, then a line per alert
+   * that is active, also one that still waits to be told (quiet hours). It is edited as alerts
+   * come and go, so the chat holds one notice that is true; when a notifier no longer takes the
+   * edit (a notice too old to change), a silent notice takes its place. An edit makes no sound: an
+   * alert raised more than `freshMs` (default 10 min) after the notice was sent replaces it with a
+   * new one, and so does a reminder. When no alert is left, the title is said to be over. Keep one
+   * record per family (batteries, unreachable devices). */
   group?: { title: string; freshMs?: number };
 };
 
@@ -82,17 +85,9 @@ const tell = async (ctx: Ctx, text: string, o: AlertOptions) => !!(await send(ct
 
 // ---- a group: one notice for the whole record
 const sorted = (alerts: Alerts) => Object.values(alerts).sort((a, b) => a.raisedAt - b.raisedAt);
-/** The alerts the group's notice lists: the ones that were told. */
-const shown = (alerts: Alerts) => sorted(alerts).filter((a) => a.toldAt !== null);
 const holder = (alerts: Alerts) => Object.values(alerts).find((a) => a.notice);
 const groupText = (o: AlertOptions, list: Alert[]) =>
   `${o.group?.title}:\n${list.map((a) => `- ${a.text}`).join("\n")}`;
-
-/** Makes the group's notice say what is shown now, without a sound. */
-async function refresh(ctx: Ctx, alerts: Alerts, o: AlertOptions) {
-  const h = holder(alerts);
-  if (h?.notice) await ctx.notices.edit(h.notice.sent, { text: groupText(o, shown(alerts)) });
-}
 
 /** Edits the group's notice and answers whether a notifier took the edit. ctx.notices.edit does
  * not say (a notifier that fails is only a warning there), and a line nobody received must not
@@ -124,6 +119,27 @@ async function edited(ctx: Ctx, sent: Sent, text: string): Promise<boolean> {
   return took.some(Boolean);
 }
 
+/** Makes the group's notice list what is active now, without a sound: an edit, or, when no
+ * notifier takes the edit (the notice is too old to change, or gone), a silent notice in its
+ * place. False when neither worked: `staleAt` says so, and tick() tries again. */
+async function update(ctx: Ctx, alerts: Alerts, o: AlertOptions): Promise<boolean> {
+  const h = holder(alerts);
+  if (!h?.notice) return true;
+  const text = groupText(o, sorted(alerts));
+  if (!(await edited(ctx, h.notice.sent, text))) {
+    const sent = await send(ctx, text, { ...o, notify: { ...o.notify, silent: true } });
+    if (!sent) {
+      h.notice.staleAt = Date.now();
+      return false;
+    }
+    await ctx.notices.delete(h.notice.sent);
+    // nobody heard this one: how fresh the notice is stays as it was
+    h.notice = { sent: { sent: sent.sent, failed: [] }, at: h.notice.at };
+  }
+  delete h.notice.staleAt;
+  return true;
+}
+
 /** Tells the whole group: its notice is edited while it is fresh, else a new one takes its
  * place (always for a reminder, and when no notifier took the edit: it is down, the notice is
  * gone, or it was only queued). Every alert is told by it. False when the notifier refused. */
@@ -140,7 +156,7 @@ async function tellGroup(ctx: Ctx, alerts: Alerts, o: AlertOptions, how: "tell" 
       delete old.notice;
     }
     all[0].notice = { sent: { sent: sent.sent, failed: [] }, at: Date.now() };
-  }
+  } else delete old.notice.staleAt;
   const now = Date.now();
   for (const a of all) {
     if (how === "remind" && a.toldAt !== null && !a.acked) a.reminders++;
@@ -164,7 +180,7 @@ export async function raise(
   const a = alerts[key];
   if (a && a.text === text) return false;
   if (o.group) {
-    // a line that is already in the notice stays told: its text changes there
+    // a line that was told stays told: its text changes in the notice
     const wasTold = !!a && a.toldAt !== null;
     alerts[key] = {
       text,
@@ -174,9 +190,11 @@ export async function raise(
       acked: false,
       ...(a?.notice ? { notice: a.notice } : {}),
     };
-    if (!quietNow(o, now) && (await tellGroup(ctx, alerts, o, "tell"))) return true;
-    if (wasTold) await refresh(ctx, alerts, o);
-    else if (!quietNow(o, now)) alerts[key].failedAt = Date.now();
+    const quiet = quietNow(o, now);
+    if (!quiet && (await tellGroup(ctx, alerts, o, "tell"))) return true;
+    // not told now (quiet hours, or the notifier refused): the notice still lists it, silently
+    if (quiet || wasTold) await update(ctx, alerts, o);
+    if (!quiet && !wasTold) alerts[key].failedAt = Date.now();
     return false;
   }
   alerts[key] = {
@@ -196,7 +214,8 @@ export async function raise(
 }
 
 /** Clears an alert: if it was told, says it is over. Answers whether it was there. In a group its
- * line leaves the notice, and the last one to clear says the group is over. */
+ * line leaves the notice; the group is said to be over when no alert is left, not while one
+ * still waits to be told. */
 export async function clear(
   ctx: Ctx,
   alerts: Alerts,
@@ -209,11 +228,13 @@ export async function clear(
   if (o.group) {
     const notice = a.notice ?? holder(alerts)?.notice;
     if (!notice) return true; // nothing of the group was told yet
-    const left = shown(alerts);
-    if (left.length) {
-      if (a.notice) left[0].notice = a.notice;
-      if (a.toldAt !== null) await ctx.notices.edit(notice.sent, { text: groupText(o, left) });
-    } else await tell(ctx, (o.over ?? over)(o.group.title), o);
+    const left = sorted(alerts);
+    if (!left.length) {
+      await tell(ctx, (o.over ?? over)(o.group.title), o);
+      return true;
+    }
+    if (a.notice) left[0].notice = a.notice;
+    await update(ctx, alerts, o);
     return true;
   }
   if (a.toldAt !== null) await tell(ctx, (o.over ?? over)(a.text), o);
@@ -239,6 +260,12 @@ export function nextDue(alerts: Alerts, o: AlertOptions = {}, now = Date.now()):
       if (t !== null) at(t);
     }
   }
+  // a notice that could not be brought up to date: silently, so quiet hours do not hold it
+  const stale = o.group ? holder(alerts)?.notice?.staleAt : undefined;
+  if (stale !== undefined) {
+    const t = Math.max(now, stale + (o.retryMs ?? 60_000));
+    if (next === null || t < next) next = t;
+  }
   return next;
 }
 
@@ -246,6 +273,8 @@ export function nextDue(alerts: Alerts, o: AlertOptions = {}, now = Date.now()):
  * that nextDue() arms. Answers how many it told. */
 export async function tick(ctx: Ctx, alerts: Alerts, o: AlertOptions = {}): Promise<number> {
   const now = Date.now();
+  const stale = o.group ? holder(alerts)?.notice?.staleAt : undefined;
+  if (stale !== undefined && now >= stale + (o.retryMs ?? 60_000)) await update(ctx, alerts, o);
   if (quietNow(o, now)) return 0;
   const due = (t: number | null) => t !== null && now >= t;
   if (o.group) {

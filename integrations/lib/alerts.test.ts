@@ -235,3 +235,59 @@ test("a group's line the notifier did not take is not told: tried again, and a n
     "kept: the new one",
   );
 });
+
+test("a group is not over while an alert still waits to be told: its line takes the place of the one that cleared, and it is told when the quiet hours end", async () => {
+  const t = await harness({ at: "2026-03-10T12:00:00Z" });
+  const chat = await t.notifier();
+  const now = minuteOfDay();
+  await t.start(monitor({ group: GROUP, quiet: { from: hhmm(now + 60), to: hhmm(now + 180) } }));
+  await t.call("monitor", "raise", { key: "a", text: "A" });
+  await t.advance("90m"); // quiet hours now
+  await t.call("monitor", "raise", { key: "b", text: "B" });
+  assert.equal(chat.of("send").length, 1, "B is not told in quiet hours");
+  assert.equal(chat.last("edit").text, "Devices unreachable:\n- A\n- B", "but the notice lists it");
+  await t.call("monitor", "clear", { key: "a" });
+  assert.deepEqual(chat.texts(), ["Devices unreachable:\n- A"], "not over: B is still there");
+  assert.equal(chat.last("edit").text, "Devices unreachable:\n- B");
+  await t.advance("91m");
+  assert.equal(chat.texts().at(-1), "Devices unreachable:\n- B", "told when the quiet hours end");
+  assert.equal(chat.texts().length, 2);
+  await t.call("monitor", "clear", { key: "b" });
+  assert.equal(chat.texts().at(-1), "Over: Devices unreachable");
+});
+
+test("a group's notice that can no longer be edited is replaced without a sound; with the notifier down, a minute later", async () => {
+  const t = await harness();
+  const chat = await t.notifier();
+  await t.start(monitor({ group: { title: "Batteries low" }, notify: { to: "owner" } }));
+  await t.call("monitor", "raise", { key: "a", text: "Porch 5 %" });
+  await t.call("monitor", "raise", { key: "b", text: "Hall 8 %" });
+  await t.call("monitor", "raise", { key: "c", text: "Attic 9 %" });
+  await t.advance("3d");
+  chat.failing((_a, command) => command === "edit" && "message too old to edit");
+  await t.call("monitor", "clear", { key: "a" });
+  assert.deepEqual(
+    chat.last("send"),
+    { text: "Batteries low:\n- Hall 8 %\n- Attic 9 %", chat: "owner", silent: true },
+    "good news makes no sound",
+  );
+  assert.deepEqual(
+    chat.of("delete").map((d: any) => d.message_id),
+    [101],
+    "the notice that still listed it is taken back",
+  );
+  // everything refused: the notice is stale, and brought up to date once the notifier answers
+  chat.failing();
+  await t.call("monitor", "clear", { key: "b" });
+  assert.ok(t.store("monitor").alerts.c.notice.staleAt, "known to be stale");
+  await t.restart();
+  chat.failing(false);
+  await t.advance("61s");
+  assert.deepEqual(chat.last("edit"), {
+    chat: "owner",
+    message_id: 102,
+    text: "Batteries low:\n- Attic 9 %",
+  });
+  assert.equal(t.store("monitor").alerts.c.notice.staleAt, undefined);
+  assert.equal(t.timers("monitor").length, 0);
+});
