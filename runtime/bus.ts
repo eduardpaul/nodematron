@@ -1,9 +1,10 @@
 // The bus: one MQTT 5 connection shared by every service of a runtime.
 //
 // - Local routing: handlers subscribe with MQTT filters; the broker subscription is shared
-//   (reference counted). Mosquitto delivers one copy per matching subscription, so each
-//   broker subscription has an MQTT 5 subscription identifier and a copy only goes to the
-//   handlers of the subscription it came for.
+//   (one per filter, however many handlers). Mosquitto delivers one copy per matching
+//   subscription, so each broker subscription has an MQTT 5 subscription identifier and a copy
+//   only goes to the handlers of the subscription it came for: found by that identifier, not by
+//   asking every handler (a house has hundreds).
 // - Last-value cache: retained messages are kept, so a handler that subscribes late still
 //   gets them. (The broker only sends retained messages on the first subscription to a
 //   filter: Node-RED's "new subscriber misses the retained message" trap.) A value no
@@ -84,9 +85,16 @@ export class Bus {
   private login: BrokerLogin = {};
   private wills = 0;
   clientId!: string;
-  handlers: Handler[] = [];
-  refs = new Map<string, number>();
+  /** The handlers of each filter. A list is never changed in place (a subscribe or unsubscribe
+   * puts a new one), so a delivery walks the one it started with. */
+  private byFilter = new Map<string, readonly Handler[]>();
+  /** Every handler subscribed now (to look at: a test that nothing is left behind). */
+  get handlers(): Handler[] {
+    return [...this.byFilter.values()].flat();
+  }
+  /** Each filter's broker subscription identifier, and back. */
   subIds = new Map<string, number>();
+  private filterOf = new Map<number, string>();
   nextSubId = 1;
   retained = new Map<string, Msg>();
   pending = new Map<string, (m: Msg) => void>();
@@ -231,15 +239,32 @@ export class Bus {
       ...(props["x-via"] ? { via: props["x-via"] } : {}),
     };
     const sid = packet.properties?.subscriptionIdentifier;
-    const ids = sid === undefined ? null : new Set(Array.isArray(sid) ? sid : [sid]);
-    for (const h of this.handlers.slice()) {
-      if (!(ids ? ids.has(this.subIds.get(h.filter)!) : matches(h.filter, topic))) continue;
+    if (sid === undefined) {
+      // a broker that names no subscription: every filter that matches
+      for (const [filter, hs] of [...this.byFilter])
+        if (matches(filter, topic)) this.hand(hs, m, cause);
+    } else if (Array.isArray(sid)) {
+      // one copy for several subscriptions (other brokers than mosquitto do that)
+      for (const id of new Set(sid)) this.handTo(id, m, cause);
+    } else this.handTo(sid, m, cause);
+  }
+  private handTo(id: number, m: Msg, cause: Cause) {
+    const hs = this.byFilter.get(this.filterOf.get(id) as string);
+    if (hs) this.hand(hs, m, cause);
+  }
+  private hand(hs: readonly Handler[], m: Msg, cause: Cause) {
+    for (const h of hs) {
+      // one that unsubscribed while an earlier one ran gets nothing more
+      if (hs.length > 1 && this.byFilter.get(h.filter) !== hs && !this.subscribed(h)) continue;
       try {
         this.deliver(cause, () => h.fn(m));
       } catch (e) {
-        log.error(`handler of ${h.filter} threw on ${topic}:`, e);
+        log.error(`handler of ${h.filter} threw on ${m.topic}:`, e);
       }
     }
+  }
+  private subscribed(h: Handler) {
+    return !!this.byFilter.get(h.filter)?.includes(h);
   }
 
   private subscribeBroker(filter: string, id: number | undefined) {
@@ -263,18 +288,18 @@ export class Bus {
 
   subscribe(filter: string, fn: (m: Msg) => void): () => void {
     const h = { filter, fn };
-    this.handlers.push(h);
-    const n = this.refs.get(filter) || 0;
-    this.refs.set(filter, n + 1);
-    if (n === 0) {
+    const others = this.byFilter.get(filter);
+    this.byFilter.set(filter, others ? [...others, h] : [h]);
+    if (!others) {
       const id = this.nextSubId++;
       this.subIds.set(filter, id);
+      this.filterOf.set(id, filter);
       this.subscribeBroker(filter, id);
     } else {
       for (const [t, m] of this.retained)
         if (matches(filter, t))
           queueMicrotask(() => {
-            if (!this.handlers.includes(h)) return;
+            if (!this.subscribed(h)) return;
             try {
               this.deliver({ id: m.props["x-id"], src: m.props["x-src"] }, () => fn(m));
             } catch (e) {
@@ -286,21 +311,20 @@ export class Bus {
     return () => {
       if (done) return; // idempotent: the reference count must drop once
       done = true;
-      const i = this.handlers.indexOf(h);
-      if (i >= 0) this.handlers.splice(i, 1);
-      const left = (this.refs.get(filter) || 1) - 1;
-      if (left > 0) {
-        this.refs.set(filter, left);
+      const left = (this.byFilter.get(filter) || []).filter((x) => x !== h);
+      if (left.length) {
+        this.byFilter.set(filter, left);
         return;
       }
-      this.refs.delete(filter);
+      this.byFilter.delete(filter);
+      this.filterOf.delete(this.subIds.get(filter) as number);
       this.subIds.delete(filter);
       this.client.unsubscribe(filter);
       // values nobody receives any more would go stale: forget them
       for (const t of [...this.retained.keys()]) {
         if (!matches(filter, t)) continue;
         let covered = false;
-        for (const f of this.refs.keys())
+        for (const f of this.byFilter.keys())
           if (matches(f, t)) {
             covered = true;
             break;

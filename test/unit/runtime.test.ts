@@ -1,6 +1,6 @@
 // The runtime's guarantees, each with the failure it prevents. In memory, fake clock.
 
-import { Bus, brokerLogin, redact } from "../../runtime/bus.ts";
+import { Bus, brokerLogin, matches, redact } from "../../runtime/bus.ts";
 import { nextCron, parseCron } from "../../runtime/cron.ts";
 import { defineService, Host, watchAction, writeTypes } from "../../runtime/host.ts";
 import { debounceTime } from "../../runtime/rx.ts";
@@ -284,6 +284,35 @@ test("a handler that hangs does not freeze its service", async () => {
   await t.advance("6s");
   assert.equal(await t.call("slow", "ping"), "pong");
   assert.equal(t.instance("slow").health.slow, 1);
+});
+
+test("one timer watches a service's turns: a handler that hangs long after others ran is given its whole limit, and each its own", async () => {
+  const t = await harness({ turnLimitMs: 5000 });
+  await t.start(
+    defineService({
+      id: "slow",
+      commands: {
+        hang: { doc: "never returns", run: () => new Promise(() => {}) },
+        long: { doc: "may take 20 s", timeoutMs: 20_000, run: () => new Promise(() => {}) },
+        ping: { doc: "ping", run: () => "pong" },
+      },
+    }),
+  );
+  const slow = () => t.instance("slow").health.slow;
+  for (let i = 0; i < 50; i++) await t.call("slow", "ping"); // each ends at once: none is late
+  await t.advance("3s");
+  t.callRaw("slow", "hang").catch(() => {}); // 3 s after the first turn set the timer
+  await t.advance("4s");
+  assert.equal(slow(), 0, "not late 5 s after the first turn: 5 s after its own start");
+  await t.advance("1500ms");
+  assert.equal(slow(), 1);
+  assert.equal(await t.call("slow", "ping"), "pong");
+  t.callRaw("slow", "long").catch(() => {});
+  await t.advance("6s");
+  assert.equal(slow(), 1, "a command with a longer time of its own");
+  await t.advance("15s");
+  assert.equal(slow(), 2);
+  assert.equal(await t.call("slow", "ping"), "pong", "the service goes on");
 });
 
 test("ctx.get is never stale once nobody watches the value", async () => {
@@ -2453,4 +2482,69 @@ test("harness: t.until lets time run until something holds; t.reload replaces a 
   await t.reload(defineService({ id: "slow", state: { done: false, v: 2 } }));
   assert.equal(t.state("slow").v, 2);
   assert.equal(t.state("slow").done, true, "state carried over");
+});
+
+test("matches: + is one level, # the rest; the same answers as splitting both at every slash", () => {
+  // the definition it replaced: clear, and too slow for every message against every subscription
+  const reference = (filter: string, topic: string) => {
+    const f = filter.split("/"),
+      t = topic.split("/");
+    for (let i = 0; i < f.length; i++) {
+      if (f[i] === "#") return true;
+      if (i >= t.length) return false;
+      if (f[i] !== "+" && f[i] !== t[i]) return false;
+    }
+    return f.length === t.length;
+  };
+  for (const [filter, topic, want] of [
+    ["home/+/state", "home/porch/state", true],
+    ["home/+/state", "home/device/porch/state", false],
+    ["home/#", "home", true],
+    ["home/#", "homes/x", false],
+    ["home/porch", "home/porch/state", false],
+    ["home/porch/state", "home/porch", false],
+    ["+/+", "a/", true],
+    ["#", "", true],
+    ["", "", true],
+  ] as const)
+    assert.equal(matches(filter, topic), want, `${filter} ~ ${topic}`);
+  const parts = ["a", "b", "ab", "", "+", "#"];
+  let n = 0;
+  const each = (len: number, from: string[], fn: (s: string) => void, pre: string[] = []) => {
+    if (pre.length === len) return fn(pre.join("/"));
+    for (const p of from) each(len, from, fn, [...pre, p]);
+  };
+  for (let fl = 1; fl <= 3; fl++)
+    each(fl, parts, (filter) => {
+      for (let tl = 1; tl <= 4; tl++)
+        each(tl, parts.slice(0, 4), (topic) => {
+          n++;
+          if (matches(filter, topic) !== reference(filter, topic))
+            assert.fail(`${JSON.stringify(filter)} ~ ${JSON.stringify(topic)}`);
+        });
+    });
+  assert.ok(n > 80000, "every filter of up to 3 levels against every topic of up to 4");
+});
+
+test("a message goes to the handlers of the subscription it came for; one that unsubscribes during a delivery gets nothing more", async () => {
+  const t = await harness();
+  const bus = t.bus;
+  const got: string[] = [];
+  let offB = () => {};
+  const offA = bus.subscribe("x/+", () => {
+    got.push("a");
+    offB(); // b is after a on the same filter
+  });
+  offB = bus.subscribe("x/+", () => got.push("b"));
+  const offC = bus.subscribe("x/#", () => got.push("c"));
+  bus.subscribe("y/+", () => got.push("other"));
+  await t.publish("x/1", 1);
+  assert.deepEqual(got.sort(), ["a", "c"], "one copy per subscription, none for b or for y/+");
+  offA();
+  await t.publish("x/2", 2);
+  assert.deepEqual(got.sort(), ["a", "c", "c"]);
+  offC();
+  assert.ok(!bus.handlers.some((h) => h.filter.startsWith("x/")));
+  await t.publish("x/3", 3);
+  assert.equal(got.length, 3, "nobody is left on x/");
 });

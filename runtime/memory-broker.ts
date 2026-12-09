@@ -35,6 +35,12 @@ export class MemoryBroker {
   }[] = [];
   private queue: (() => void)[] = [];
   private draining = false;
+  /** Who gets a topic: worked out once per topic, and again when any subscription changes. */
+  private routes = new Map<string, [MemoryClient, Sub][]>();
+  /** A client or a subscription came or went. */
+  rerouted() {
+    this.routes.clear();
+  }
 
   constructor(name = `mem-${Math.random().toString(36).slice(2, 8)}`) {
     this.name = name;
@@ -47,6 +53,7 @@ export class MemoryBroker {
   }) {
     const c = new MemoryClient(this, opts.clientId, opts.will);
     this.clients.add(c);
+    this.rerouted();
     this.later(() => c.emit("connect", { reasonCode: 0 }));
     return c;
   }
@@ -91,11 +98,15 @@ export class MemoryBroker {
       if (payload.length === 0) this.retained.delete(topic);
       else this.retained.set(topic, packet);
     }
-    for (const c of this.clients) {
-      if (!c.connected) continue;
-      for (const s of c.subs.values())
-        if (matches(s.filter, topic)) c.deliver(packet, s, s.rap && !!opts.retain);
+    let to = this.routes.get(topic);
+    if (!to) {
+      to = [];
+      for (const c of this.clients)
+        for (const s of c.subs.values()) if (matches(s.filter, topic)) to.push([c, s]);
+      if (this.routes.size >= 2000) this.routes.clear(); // topics made for one answer pile up
+      this.routes.set(topic, to);
     }
+    for (const [c, s] of to) if (c.connected) c.deliver(packet, s, s.rap && !!opts.retain);
   }
 
   /** Sends the retained messages of a new subscription. */
@@ -131,6 +142,7 @@ export class MemoryBroker {
   close() {
     for (const c of this.clients) c.connected = false;
     this.clients.clear();
+    this.rerouted();
     MemoryBroker.brokers.delete(this.name);
   }
 }
@@ -198,6 +210,7 @@ export class MemoryClient {
       this.subs.set(f, s);
       if (this.connected) this.broker.sendRetained(this, s);
     }
+    this.broker.rerouted();
     this.broker.later(() =>
       cb?.(
         null,
@@ -211,6 +224,7 @@ export class MemoryClient {
   }
   unsubscribe(filter: string | string[], _opts?: any, cb?: () => void) {
     for (const f of Array.isArray(filter) ? filter : [filter]) this.subs.delete(f);
+    this.broker.rerouted();
     if (cb) this.broker.later(cb);
     return this;
   }
@@ -235,6 +249,7 @@ export class MemoryClient {
     this.ended = true;
     this.connected = false;
     this.broker.clients.delete(this);
+    this.broker.rerouted();
     cb?.();
     return this;
   }
@@ -247,6 +262,7 @@ export class MemoryClient {
     this.ended = true;
     this.connected = false;
     this.broker.clients.delete(this);
+    this.broker.rerouted();
     if (this.will)
       this.broker.publish(
         null,

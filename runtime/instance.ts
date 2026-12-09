@@ -155,20 +155,50 @@ export class Instance {
     return p;
   }
 
+  /** The turns that run now, each with when it is late. One timer watches them (set for the
+   * earliest end) instead of one timer per turn: a house runs thousands of turns a minute, and
+   * almost none is ever late. */
+  private running = new Set<{ until: number; late: () => void }>();
+  private guardTimer: any;
+  private guardAt = Number.POSITIVE_INFINITY;
+  private guardBy(until: number) {
+    if (until >= this.guardAt) return; // the timer that is set fires first, and sets the next
+    clearTimeout(this.guardTimer);
+    this.guardAt = until;
+    this.guardTimer = setTimeout(
+      () => {
+        this.guardAt = Number.POSITIVE_INFINITY;
+        const now = performance.now();
+        let next = Number.POSITIVE_INFINITY;
+        for (const r of [...this.running]) {
+          if (r.until <= now) {
+            this.running.delete(r);
+            r.late();
+          } else next = Math.min(next, r.until);
+        }
+        if (next < Number.POSITIVE_INFINITY) this.guardBy(next);
+      },
+      Math.max(0, until - performance.now()),
+    );
+    this.guardTimer?.unref?.(); // nothing to watch once the process has nothing else to do
+  }
+
   private async turn(fn: () => any, where: string, limitMs?: number) {
     this.health.turns++;
     const limit = Math.max(this.host.turnLimitMs, limitMs ?? 0);
-    let timer: any,
-      late = false;
+    let late = false;
     const work = Promise.resolve().then(fn);
+    const mine = { until: performance.now() + limit, late: () => {} };
     const guard = new Promise<void>((r) => {
-      timer = setTimeout(() => {
+      mine.late = () => {
         late = true;
         this.health.slow++;
         this.log.warn(`${where} still running after ${limit / 1000} s: the next messages go ahead`);
         r();
-      }, limit);
+      };
     });
+    this.running.add(mine);
+    this.guardBy(mine.until);
     try {
       return await Promise.race([work, guard]);
     } catch (e) {
@@ -176,7 +206,7 @@ export class Instance {
       this.fail(where, e);
       throw e;
     } finally {
-      clearTimeout(timer);
+      this.running.delete(mine);
       this.flush();
       if (late)
         work.then(
@@ -755,6 +785,8 @@ export class Instance {
     for (const i of this.intervals) clearInterval(i);
     clearTimeout(this.wiringDue);
     clearTimeout(this.healthDue);
+    clearTimeout(this.guardTimer);
+    this.guardAt = Number.POSITIVE_INFINITY;
     this.abort.abort(new Error(`${this.id} stopped`));
     for (const c of this.children) {
       await c.stop(opts);
@@ -840,6 +872,7 @@ export class Instance {
     for (const i of this.intervals) clearInterval(i);
     clearTimeout(this.wiringDue);
     clearTimeout(this.healthDue);
+    clearTimeout(this.guardTimer);
     for (const s of [...this.sockets]) {
       try {
         s.close();
