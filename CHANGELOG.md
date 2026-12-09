@@ -29,6 +29,24 @@ has run in a house for a while.
 - **`lib/alerts.ts`: a reminder the notifier refused is tried again `retryMs` later.** It used to
   be dropped until something else woke the service.
 
+- **The broker's queue limit.** Mosquitto drops what is over 1000 messages waiting for one client,
+  without a word, and the runtime is one client for the whole house. The compose example and the
+  dev broker now set `max_queued_messages 100000`: add that line to a broker of your own.
+
+### Faster
+
+The same house (`bench/house.ts`: 40 devices, 30 automations) on 1.0.0 and on this version; the
+table is in [docs/runtime.md](docs/runtime.md#speed).
+
+- **A message goes to the handlers of its subscription**, found by the subscription identifier,
+  instead of past every handler of the house; matching a topic makes no arrays. In memory the
+  runtime does nearly 8 times the turns a second (the tests run on that); through mosquitto, where the
+  broker is most of the time, 8 % more.
+- **The trace keeps a message outside its turns.** A house with `trace` does 77 % more turns a
+  second through mosquitto than on 1.0.0, also while it writes to disk.
+- **One timer watches a service's turns** instead of one per turn.
+- `bench/house.ts` measures a checkout against another, in memory or through a broker.
+
 ### Looking back
 
 - **A durable trace.** With a data directory (`DATA_DIR`) `trace` writes the house's messages to
@@ -44,7 +62,9 @@ has run in a house for a while.
   notices waiting) to one JSON file, while the house runs. **`ctl restore <file | -> [--only a,b]
   [--dry-run]`** puts them back, and refuses a service that runs.
 - **`integrations/lib/journal.ts`**: lines in files by the hour, read by time, pruned by age and
-  size; `memoryFiles()` for tests.
+  size, made for their owner only; `memoryFiles()` for tests.
+- A retained message made while the trace was not listening (it started later, it was stopped) is
+  written when the trace next sees it, with the time it was made, and once.
 
 ### People
 
@@ -53,7 +73,9 @@ has run in a house for a while.
 - **`ctx.notices.answer(press, text)`** answers a pressed button through the chat it came from.
 - **Alerts in groups** (`lib/alerts.ts`, `group: { title, freshMs }`): one notice for a family of
   alerts, edited as they come and go; a later alert, a reminder and the end are new notices,
-  because an edit makes no sound.
+  because an edit makes no sound. The notice lists every active alert, also one that waits for
+  the quiet hours to end, and the group is over when none is left; a notice that can no longer be
+  edited is replaced by a silent one.
 - `ctx.notify` to an audience through several notifiers, with a durable `$outbox`;
   `ctx.notices.edit` and `delete`; `lib/alerts.ts` (raise, remind, acknowledge, quiet hours, clear);
   chat commands and buttons declared in the spec (`chat`) and routed by `lib/chat.ts`; contracts

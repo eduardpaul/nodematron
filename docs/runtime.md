@@ -78,6 +78,11 @@ guarantee below is a test with a fake clock and an in-memory broker (`test/unit/
 (MQTT 5 subscription identifiers), no retained message for a second subscriber (a last-value cache),
 delayed ACKs (`TCP_NODELAY` on both ends: a command round trip under 10 ms).
 
+**One the broker's configuration must absorb:** mosquitto lets at most 1000 messages wait for a
+client (`max_queued_messages`) and drops the rest without a word. The runtime is one client for the
+whole house, so a burst can exceed that. The compose file and the dev broker set it to 100000; on a
+broker of your own, set it too.
+
 ## MQTT as the only store
 
 **Why:** one source of truth every MQTT client can already read; no database to run; state and
@@ -105,6 +110,33 @@ or machines without migrating data.
 
 Bun by default; the tests also pass on Node 26, which uses more memory. Cold start ~1 s. Image
 ~179 MB, ~125 MB slim (no studio). The studio's analyzer loads only on first use.
+
+## Speed
+
+`bench/house.ts` runs one house (40 devices, 30 automations that each watch every device; one
+device report is 31 turns and as many retained states) on any checkout, in memory or through a
+mosquitto, so a change is compared with what was there before. On one laptop, 1.1.0 against 1.0.0:
+
+| | 1.0.0 | 1.1.0 |
+|---|---|---|
+| Through mosquitto: turns a second | 14,000 | 15,200 |
+| … with the trace service running | 6,700 | 11,900 |
+| … a command, there and back | 1.1 ms | 1.0 ms |
+| In memory (what the tests run on): turns a second | 23,500 | 182,000 |
+| … with the trace service running | 14,100 | 113,000 |
+| … a command, there and back | 150 µs | 21 µs |
+
+Through a broker most of the time is the broker and the network; in memory it is the runtime
+alone. What it rests on:
+
+- A message goes straight to the handlers of the subscription it came for (by its MQTT 5
+  subscription identifier), not past every handler of the house.
+- Matching a topic against a filter makes no arrays.
+- One timer watches a service's turns, instead of one per turn.
+- The trace keeps a message as it arrives, outside its turns: with a turn per message it cost about
+  as much as all the other services together. Writing to disk is done every 5 s, beside the turns.
+- Each turn still writes state and store as text to see what changed (also in place): keep them
+  small (KBs).
 
 ## Not done yet
 

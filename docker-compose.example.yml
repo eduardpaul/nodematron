@@ -96,6 +96,10 @@ configs:
       autosave_interval 60
       # small packets at once: request/reply would otherwise wait on delayed ACKs (~40 ms a hop)
       set_tcp_nodelay true
+      # The runtime is one client for the whole house. By default at most 1000 messages wait for
+      # a client, and mosquitto drops the rest of a burst (a start, many devices reporting at
+      # once) without a word: an automation then misses a state or an event.
+      max_queued_messages 100000
 
 volumes:
   mosquitto-data:

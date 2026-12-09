@@ -163,6 +163,21 @@ Exit codes: 0 ok; 1 refused or unhealthy; 2 usage error, unknown service, or no 
 - **`onStop #1 still running after 5 s`.** A cleanup hangs: close politely, then destroy what has
   not closed after a short grace period.
 
+## Measure
+
+Before and after a change to the runtime, the same house on both:
+
+```sh
+.tools/bun bench/house.ts                 # in memory: start, turns a second, a command's round trip
+.tools/bun bench/house.ts trace           # with the trace service (trace=disk: writing to a directory)
+FRAMEWORK=/path/to/the/other/checkout .tools/bun bench/house.ts   # what was there before
+.tools/bun --cpu-prof bench/house.ts      # where the time goes
+```
+
+Through a real mosquitto (a throwaway one: the command is at the top of `bench/house.ts`):
+`BROKER=mqtt://127.0.0.1:18831 .tools/bun bench/house.ts`. The numbers of the last release:
+[docs/runtime.md](docs/runtime.md#speed).
+
 ## Live checks
 
 `.tools/bun tools/e2e-starter.ts` runs the starter in a real runtime on the dev broker (CI starts one) and checks it end to end

@@ -30,6 +30,9 @@ Set `BROKER=mqtt://192.168.1.10:1883` in `.env`, then delete the `mosquitto` ser
 `depends_on` from `compose.yml` (or `docker compose up -d --no-deps nodematron`). The broker must
 speak MQTT 5 and persist retained messages.
 
+Give it `max_queued_messages 100000` too: by default mosquitto drops what is over 1000 messages
+waiting for one client, and the runtime is one client for the whole house.
+
 If it asks for a login, set `BROKER_USERNAME` in `compose.yml` (commented there) and put the
 password in a secret rather than in the URL, where `ps` would show it:
 

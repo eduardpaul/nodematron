@@ -147,9 +147,11 @@ through the notifiers that failed).
 `integrations/lib/alerts.ts` tells once, reminds, respects quiet hours, tries a refused telling
 (or reminder) again a minute later (`retryMs`), and says when it is over. Things that can all go
 at once (every battery, the devices of a bridge that fell over) are a `group`: one record of
-alerts, one notice with a title and a line per alert, edited as they come and go. An edit makes no
-sound, so an alert raised more than `freshMs` (10 min) after the notice, and a reminder, replace it
-with a new one. `home` keeps the house's facts: people, the owner, quiet hours, who is at home,
+alerts, one notice with a title and a line per alert that is active (also one that waits for the
+quiet hours to end), edited as they come and go. An edit makes no sound, so an alert raised more
+than `freshMs` (10 min) after the notice, and a reminder, replace it with a new one; a notice the
+notifier no longer lets change is replaced by a silent one. The group is said to be over when no
+alert is left. `home` keeps the house's facts: people, the owner, quiet hours, who is at home,
 shared addresses.
 
 ## Looking back
@@ -165,7 +167,10 @@ it was then; `ctl trace porch --from 03:00 --to 03:10` lists a span of time (its
   (`<topic>/set`, `<topic>/get`) within 10 s is taken as its answer, and marked as a guess.
 - With `DATA_DIR` (the image sets `/app/data`) the messages are also written to files by the hour,
   every 5 s: the trace outlives a restart and a crash, as far back as its settings `keepDays` (7)
-  and `maxMb` (100) allow. Without it, or in a dry run, it keeps the last 5,000 in memory.
+  and `maxMb` (100) allow. Without it, or in a dry run, it keeps the last 5,000 in memory. The
+  files are for their owner only (states, settings and addresses are in them). A retained message
+  made while the trace was not listening is written when the trace next sees it, with the time it
+  was made.
 - `integrations/lib/journal.ts` is the helper underneath (append, read by time, prune): for a
   service of your own that keeps a history. A test swaps its files:
   `t.swap(journal, "files", memoryFiles())`.
