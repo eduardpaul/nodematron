@@ -1,4 +1,4 @@
-import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
+import { appendFileSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { assert, test } from "../../runtime/testing.ts";
@@ -22,6 +22,9 @@ test("a journal on disk: a file per hour, read back by time, a line cut short by
       ["2026-12-08T14.jsonl", "2026-12-08T15.jsonl"],
     );
     assert.equal(fileOf(T0), "2026-12-08T14.jsonl");
+    // states, settings and addresses are in there: for its owner only, like a backup
+    assert.equal(statSync(dir).mode & 0o077, 0);
+    assert.equal(statSync(join(dir, fileOf(T0))).mode & 0o077, 0);
     appendFileSync(join(dir, fileOf(T0)), '{"at":17652'); // the process died while writing
     const ns = async (from: number, to: number) =>
       (await read<{ at: number; n: number }>(dir, from, to)).map((e) => e.n);

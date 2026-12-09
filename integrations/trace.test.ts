@@ -279,3 +279,37 @@ test("its settings: other foreign topics are followed after a restart of its own
   const s = t.state("trace");
   assert.deepEqual([s.durable, s.since, s.bytes], [false, null, 0]);
 });
+
+test("a retained message made while the trace was not listening is written when it is seen again, with the time it was made, and once", async () => {
+  const { t, written } = await durable();
+  await t.start(porch);
+  await t.call("porch", "on"); // nobody traces yet
+  const madeAt = Date.now();
+  await t.advance("8s");
+  await t.start(trace);
+  await t.advance("6s");
+  const state = () => written().filter((e) => e.topic === "home/porch/state");
+  assert.deepEqual(
+    state().map((e) => [e.payload, e.at]),
+    [['{"on":true}', madeAt]],
+    "the state it found, with the time it was made, not the time it was seen",
+  );
+  // the trace stops, the house goes on, the trace is back: only what it missed is written
+  await t.stop("trace");
+  await t.call("porch", "off");
+  await t.advance("1h");
+  await t.start(trace);
+  await t.advance("6s");
+  await t.restart({ downFor: "10s" });
+  await t.advance("6s");
+  assert.deepEqual(
+    state().map((e) => e.payload),
+    ['{"on":true}', '{"on":false}'],
+    "each once, across two more starts",
+  );
+  const then: string[] = await t.call("trace", "why", {
+    service: "porch",
+    at: new Date(madeAt + 5000).toISOString(),
+  });
+  assert.match(then[0], /^home\/porch\/state {2}\{"on":true\}/, "how it was before the trace ran");
+});

@@ -14,10 +14,13 @@ import { join } from "node:path";
 import type { Msg } from "../runtime/bus.ts";
 import { type CtxOf, defineService } from "../runtime/host.ts";
 import { matches } from "../runtime/match.ts";
-import { append, fileOf, prune, read } from "./lib/journal.ts";
+import { append, fileOf, hours, journal, prune, read } from "./lib/journal.ts";
 
 const MAX = 5000; // messages in memory
 const UNSAVED_MAX = 20000; // messages waiting for a disk that fails
+// Lists are cut back this many at a time: dropping the oldest of thousands on every message
+// would move the whole list each time
+const SLACK = 1000;
 const FLUSH_MS = 5000;
 const ANSWER_MS = 10_000;
 const REPLAY_MS = 5000; // a retained message older than this is not news
@@ -73,6 +76,9 @@ const local = () => ({
   log: [] as Entry[],
   byId: new Map<string, Entry>(),
   unsaved: [] as Entry[],
+  /** Retained messages seen again that may never have been written (made while the trace was not
+   * listening): looked up on disk before the next write. */
+  late: [] as Entry[],
   /** The last order to each device: topic without /set → the order. */
   orders: new Map<string, { id: string; at: number }>(),
   dir: null as string | null,
@@ -82,8 +88,9 @@ type C = CtxOf<{ state: typeof state; settings: typeof settings; local: typeof l
 
 /** When a message was made, from its id (the bus writes the time first, in base 36). */
 function idTime(id: string): number | null {
-  const m = /^(?:ext-)?([0-9a-z]+)-/.exec(id || "");
-  const t = m ? parseInt(m[1], 36) : NaN;
+  const from = id.startsWith("ext-") ? 4 : 0;
+  const dash = id.indexOf("-", from);
+  const t = dash > from ? parseInt(id.slice(from, dash), 36) : Number.NaN;
   return t > 1e11 && t < 1e14 ? t : null;
 }
 const clip = (text: string) =>
@@ -95,16 +102,20 @@ const stamp = (at: number) => {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`;
 };
 
+/** Keeps one message. It runs for every message of the house, outside the service's turns (see
+ * setup): no state, no store, nothing published, only this instance's memory. */
 function record(ctx: C, m: Msg) {
-  if (SKIP.test(m.topic)) return;
+  if (m.topic.includes("/$") && SKIP.test(m.topic)) return;
   const { log, byId, unsaved, orders } = ctx.local;
   const id = m.props["x-id"];
   const now = Date.now();
-  const made = idTime(id);
+  // only a retained message can be an old one sent again: the others need no time from their id
+  const made = m.retain ? idTime(id) : null;
   // A retained message the broker sends again (at a start) is not news. One of the house's has
   // its id, so it is known for one and gets the time it was made; a foreign one gets a new id each
   // time it arrives, so only the moment after the start tells. Kept in memory, so `why` knows the
-  // state; never written twice. Nor is a message that comes through two filters that overlap.
+  // state; never written twice (one of the house's is looked up on disk first: `late`). Nor is a
+  // message that comes through two filters that overlap.
   const foreign = id.startsWith("ext-");
   const replay =
     m.retain &&
@@ -134,14 +145,50 @@ function record(ctx: C, m: Msg) {
   }
   log.push(e);
   byId.set(id, e);
-  if (log.length > MAX) {
-    const old = log.shift() as Entry;
-    if (byId.get(old.id) === old) byId.delete(old.id);
-  }
-  if (ctx.local.dir && !replay) {
+  if (log.length >= MAX + SLACK)
+    for (const old of log.splice(0, log.length - MAX))
+      if (byId.get(old.id) === old) byId.delete(old.id);
+  if (!ctx.local.dir) return;
+  if (!replay) {
     unsaved.push(e);
-    if (unsaved.length > UNSAVED_MAX) unsaved.splice(0, unsaved.length - UNSAVED_MAX);
+    if (unsaved.length >= UNSAVED_MAX + SLACK) unsaved.splice(0, unsaved.length - UNSAVED_MAX);
+  } else if (!foreign && ctx.local.late.length < UNSAVED_MAX) ctx.local.late.push(e);
+}
+
+/** The retained messages seen again that are not on disk: made while the trace was not listening
+ * (it started later, it was stopped, the connection dropped), or by a clock that runs behind. An
+ * hour's file is read once for all of them, as text; what is older than the disk keeps is left. */
+async function unwritten(ctx: C, dir: string): Promise<Entry[]> {
+  const late = ctx.local.late.splice(0);
+  const oldest = Date.now() - ctx.settings.keepDays * DAY;
+  const texts = new Map<string, Promise<string>>();
+  let names: Set<string> | undefined;
+  const text = async (at: number) => {
+    names ??= new Set((await hours(dir)).map((h) => h.name));
+    const file = fileOf(at);
+    if (!names.has(file)) return ""; // nothing was written in that hour
+    if (!texts.has(file)) texts.set(file, journal.files.read(dir, file));
+    return texts.get(file) as Promise<string>;
+  };
+  const out: Entry[] = [];
+  try {
+    for (const e of late) {
+      if (e.at < oldest) continue;
+      // as it would have been written: in the hour it was made, or the next when it arrived late
+      const line = `"id":${JSON.stringify(e.id)}`;
+      if ((await text(e.at)).includes(line)) continue;
+      if (
+        fileOf(e.at + ANSWER_MS) !== fileOf(e.at) &&
+        (await text(e.at + ANSWER_MS)).includes(line)
+      )
+        continue;
+      out.push(e);
+    }
+  } catch (e) {
+    ctx.local.late.unshift(...late); // the disk could not be read: asked again by the next round
+    throw e;
   }
+  return out.sort((a, b) => a.at - b.at);
 }
 
 /** Writes what was traced since the last time. Outside the turn: it takes the lines in one go,
@@ -149,14 +196,16 @@ function record(ctx: C, m: Msg) {
  * next one fails. */
 async function flush(ctx: C): Promise<number> {
   const { unsaved, dir } = ctx.local;
-  if (!dir || !unsaved.length) return 0;
+  if (!dir) return 0;
+  if (ctx.local.late.length) unsaved.unshift(...(await unwritten(ctx, dir)));
+  if (!unsaved.length) return 0;
   const batch = unsaved.splice(0);
   let done = 0;
   try {
     while (done < batch.length) {
-      const file = fileOf(batch[done].at);
+      const hour = Math.floor(batch[done].at / HOUR);
       let end = done + 1;
-      while (end < batch.length && fileOf(batch[end].at) === file) end++;
+      while (end < batch.length && Math.floor(batch[end].at / HOUR) === hour) end++;
       await append(dir, batch.slice(done, end));
       done = end;
     }
@@ -342,8 +391,17 @@ export default defineService({
         ? { durable: true, error: null }
         : { durable: false, since: null, bytes: 0, error: null },
     );
+    // Every message of the house comes through here. As a turn each (ctx.on) the trace would
+    // cost the runtime about as much as all the other services together; keeping a message only
+    // touches this instance's memory, so it is done as the message arrives, outside the turns.
     for (const f of [`${ctx.root}/#`, ...ctx.settings.foreign])
-      ctx.on(`mqtt:${f}`, (m) => record(ctx, m));
+      ctx.mqtt$(f).subscribe((m) => {
+        try {
+          record(ctx, m);
+        } catch (e: any) {
+          ctx.error(`not kept: ${m.topic}: ${e?.message || e}`);
+        }
+      });
     if (!ctx.local.dir) return;
     ctx.loop("flush", {
       every: FLUSH_MS,

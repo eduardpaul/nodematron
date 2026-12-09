@@ -8,6 +8,8 @@
 // One file per hour (UTC, "2026-12-08T14.jsonl"), so a time is found without an index and the old
 // is dropped a file at a time. The files are behind `journal.files`: the disk, or in a test
 // `t.swap(journal, "files", memoryFiles())`. A line cut short by a crash is skipped when read.
+// What is journaled is the house's (states, settings, addresses): the directory and its files are
+// made for their owner only, like a backup.
 import { appendFile, mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -20,8 +22,8 @@ export type Files = {
 
 export const disk: Files = {
   async append(dir, file, text) {
-    await mkdir(dir, { recursive: true });
-    await appendFile(join(dir, file), text);
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    await appendFile(join(dir, file), text, { mode: 0o600 });
   },
   async list(dir) {
     let names: string[];
@@ -95,10 +97,16 @@ export async function append<T extends { at: number }>(
   dir: string,
   entries: readonly T[],
 ): Promise<void> {
-  const byFile = new Map<string, string>();
-  for (const e of entries)
-    byFile.set(fileOf(e.at), `${byFile.get(fileOf(e.at)) ?? ""}${JSON.stringify(e)}\n`);
-  for (const [file, text] of byFile) await journal.files.append(dir, file, text);
+  // by the hour as a number: the file's name is made once per hour, not once per line
+  const byHour = new Map<number, string[]>();
+  for (const e of entries) {
+    const h = Math.floor(e.at / HOUR);
+    let lines = byHour.get(h);
+    if (!lines) byHour.set(h, (lines = []));
+    lines.push(JSON.stringify(e));
+  }
+  for (const [h, lines] of byHour)
+    await journal.files.append(dir, fileOf(h * HOUR), `${lines.join("\n")}\n`);
 }
 
 /** A line as an entry. A line a crash (or a full disk) cut short has no newline, so the next one
