@@ -23,8 +23,6 @@ import { contractProblems } from "./contracts.ts";
 import { nextCron, parseCron } from "./cron.ts";
 import { CallError, CodedError, errorText } from "./errors.ts";
 import type {
-  ButtonPress,
-  ChatInput,
   Ctx,
   Host,
   HttpIn,
@@ -45,6 +43,11 @@ const MAX_DELAY = 2 ** 31 - 1;
 const PENDING = Symbol("pending");
 const T = (root: string, id: string, rest: string) => `${root}/${id}/${rest}`;
 const OUTBOX = "$outbox";
+/** A timer that says when it is due: the runtime arms it after every turn (see armDue). */
+type DueTimer = { due: (ctx: any) => number | null | undefined | false; run: (ctx: any) => any };
+/** A timer's handler: the function itself, or the run of a { due, run }. */
+const timerFn = (t: any): ((ctx: any, data?: any, key?: string) => any) | undefined =>
+  typeof t === "function" ? t : typeof t?.run === "function" ? t.run : undefined;
 /** A spec's description as text (its functions left out): to tell whether a child changed. */
 const specText = (spec: ServiceSpec) => JSON.stringify(spec);
 const empty = (v: any) =>
@@ -207,10 +210,14 @@ export class Instance {
       throw e;
     } finally {
       this.running.delete(mine);
+      this.armDue();
       this.flush();
       if (late)
         work.then(
-          () => this.flush(),
+          () => {
+            this.armDue();
+            this.flush();
+          },
           (e) => this.fail(where, e),
         );
     }
@@ -514,6 +521,7 @@ export class Instance {
     try {
       for (const key of this.routeKeys()) this.host.addRoute(key, this);
       this.armSchedules(); // a wrong cron expression fails here, with the reason
+      this.checkDueTimers(); // a timer { due } without run fails here
       this.armWatchdogs();
       // online = it takes commands (same connection, so the broker has the subscription first);
       // they queue behind setup
@@ -728,19 +736,6 @@ export class Instance {
       ...(s.volatile ? { volatile: Object.keys(s.volatile) } : {}),
       ...(s.changes?.length ? { changes: s.changes } : {}),
       ...(s.summary ? { summary: true } : {}),
-      ...(s.chat
-        ? {
-            chat: {
-              commands: Object.fromEntries(
-                Object.entries(s.chat.commands || {}).map(([k, c]) => [
-                  k,
-                  { doc: c.doc, ...(c.access ? { access: c.access } : {}) },
-                ]),
-              ),
-              buttons: !!s.chat.buttons,
-            },
-          }
-        : {}),
       ...(s.schedules
         ? {
             schedules: Object.fromEntries(
@@ -889,8 +884,7 @@ export class Instance {
       !this.spec.commands?.settings
     );
   }
-  /** Its commands, with the runtime's `settings` when it declares settings, and `$chat` and
-   * `$button` when it declares chat commands or buttons. */
+  /** Its commands, with the runtime's `settings` when it declares settings. */
   commands(): Record<string, any> {
     const out: Record<string, any> = { ...(this.spec.commands || {}) };
     if (this.hasSettingsCommand())
@@ -900,44 +894,6 @@ export class Instance {
         access: "owner",
         kind: "config",
         run: (_ctx: any, a: any) => this.setSettings(a),
-      };
-    const chat = this.spec.chat;
-    if (chat?.commands && Object.keys(chat.commands).length)
-      out.$chat = {
-        doc: "A chat command of this service, from a chat service: answers the reply, if any",
-        kind: "internal",
-        args: {
-          command: { type: "string", required: true },
-          args: { type: "string" },
-          text: { type: "string" },
-          chat: { type: "any" },
-          from: { type: "any" },
-          message_id: { type: "any" },
-          via: { type: "string" },
-        },
-        run: async (ctx: any, a: ChatInput) => {
-          const c = chat.commands![a.command];
-          if (!c) throw new CodedError("unknown", `no chat command /${a.command}`);
-          const r = await c.run(ctx, { ...a, args: a.args ?? "" });
-          return r === undefined ? null : r;
-        },
-      };
-    if (chat?.buttons)
-      out.$button = {
-        doc: "A button of one of its messages was pressed (data after `<id>:`): answers the text to show",
-        kind: "internal",
-        args: {
-          data: { type: "string", required: true },
-          chat: { type: "any" },
-          from: { type: "any" },
-          message_id: { type: "any" },
-          callback_id: { type: "any" },
-          via: { type: "string" },
-        },
-        run: async (ctx: any, a: ButtonPress) => {
-          const r = await chat.buttons!(ctx, a);
-          return r === undefined ? null : r;
-        },
       };
     return out;
   }
@@ -967,7 +923,10 @@ export class Instance {
       // re-entrant (this service waits, further up the chain, for the answer of a call that led
       // here) or concurrent (declared so): now, not behind the queue
       this.health.turns++;
-      this.command(m, name, corr).finally(() => this.flush());
+      this.command(m, name, corr).finally(() => {
+        this.armDue(); // no turn ends here: what it changed moves the timers that follow from it
+        this.flush();
+      });
       return;
     }
     this.enqueue(
@@ -1126,9 +1085,64 @@ export class Instance {
     if (slash > 0) {
       const fn = this.spec.timers?.[name.slice(0, slash)];
       const key = name.slice(slash + 1);
-      return fn && ((ctx: any, data: any) => fn(ctx, data, key));
+      return fn && ((ctx: any, data: any) => timerFn(fn)?.(ctx, data, key));
     }
-    return this.spec.timers?.[name];
+    const fn = timerFn(this.spec.timers?.[name]);
+    const due = this.dueTimers().get(name);
+    if (fn && due)
+      return async (ctx: any, data: any) => {
+        // the time it fires for: what due() said, or the time of a timer armed by hand before
+        // it had a due() (an older version's, still in the store)
+        const firedFor = data?.due ?? this.store.$timers[name]?.at;
+        await fn(ctx);
+        this.dueFired.set(name, firedFor);
+      };
+    return fn;
+  }
+
+  // ------------------------------------------------------------------ timers that say when
+  // A timer declared as { due(ctx), run(ctx) } is armed by the runtime: after every turn it asks
+  // due() and arms, moves or cancels the timer to match (null: none). One that fired is not armed
+  // again for the time it fired for (run should change what due() answers); a run that failed
+  // waits for its retry. A restart may fire it once more for a time it already ran (at least once).
+  private dueFired = new Map<string, number>();
+  private dueSpecs?: Map<string, DueTimer>;
+  private dueTimers(): Map<string, DueTimer> {
+    if (!this.dueSpecs) {
+      this.dueSpecs = new Map();
+      for (const [name, t] of Object.entries<any>(this.spec.timers || {}))
+        if (t && typeof t === "object" && typeof t.due === "function") this.dueSpecs.set(name, t);
+    }
+    return this.dueSpecs;
+  }
+  private checkDueTimers() {
+    for (const [name, t] of Object.entries<any>(this.spec.timers || {})) {
+      if (typeof t === "function") continue;
+      if (!t || typeof t !== "object" || typeof t.run !== "function")
+        throw new Error(`timer ${name}: give it a function, or { due, run }`);
+      if (typeof t.due !== "function")
+        throw new Error(`timer ${name}: { run } without due: use a function`);
+    }
+  }
+  private armDue() {
+    const specs = this.dueTimers();
+    // an idle service has no timers: only its refusals and the settings command run in it
+    if (!specs.size || this.stopped || this.aborted || !this.started || this.idle) return;
+    for (const [name, spec] of specs) {
+      let at: any;
+      try {
+        at = spec.due(this.ctx);
+      } catch (e) {
+        this.fail(`timer ${name}: due`, e);
+        continue;
+      }
+      const t = this.store.$timers[name];
+      if (t?.tries) continue; // a run that failed: its retry stands
+      const none = typeof at !== "number" || !Number.isFinite(at) || at === this.dueFired.get(name);
+      if (none) {
+        if (t) this.cancelTimer(name);
+      } else if (t?.at !== at) this.setTimer(name, at, { due: at });
+    }
   }
 
   private armSchedule(name: string) {
@@ -1811,9 +1825,21 @@ export class Instance {
         ctx.react(ctx.mqtt$(resolveFilter(pattern)), fn);
       },
       watch: ((pattern: string, fn: (state: any, id: string) => any, opts: any = {}) => {
-        if (!opts.changesOnly)
-          return ctx.react(ctx.states$(pattern as any), ({ id, state }: any) => fn(state, id));
+        // fields: only a state whose watched fields differ from the last one seen (per id)
+        const fields: string[] | null = opts.fields?.length ? [...opts.fields] : null;
+        const seen = new Map<string, string>();
+        const news = (id: string, state: any) => {
+          if (!fields) return true;
+          const v = JSON.stringify(fields.map((f) => state?.[f] ?? null));
+          if (seen.get(id) === v) return false;
+          seen.set(id, v);
+          return true;
+        };
+        const deliver = ({ id, state }: { id: string; state: any }) =>
+          news(id, state) ? fn(state, id) : undefined;
+        if (!opts.changesOnly) return ctx.react(ctx.states$(pattern as any), deliver);
         // only changes: what arrives before the broker has replayed the current values is them
+        // (with fields, the values a change is measured against)
         let replayed = false;
         void bus.sync().then(() => {
           replayed = true;
@@ -1821,11 +1847,13 @@ export class Instance {
         const changes$ = stream<{ id: string; state: any }>(
           `${root}/${pattern}/state`,
           (m, next) => {
-            if (replayed && m.payload !== null)
-              next({ id: m.topic.slice(root.length + 1, -"/state".length), state: m.payload });
+            if (m.payload === null) return;
+            const id = m.topic.slice(root.length + 1, -"/state".length);
+            if (replayed) next({ id, state: m.payload });
+            else news(id, m.payload);
           },
         );
-        ctx.react(changes$, ({ id, state }) => fn(state, id));
+        ctx.react(changes$, deliver);
       }) as Ctx["watch"],
       async get(service: string): Promise<any> {
         const topic = `${root}/${service}/state`;
@@ -1939,16 +1967,22 @@ export class Instance {
         if (name.startsWith("$") || name.includes("/"))
           throw new Error(`timer ${name}: a name cannot start with $ or hold a /`);
         const full = key === undefined ? name : `${name}/${key}`;
+        const byDue = (what: string) => {
+          if (self.dueTimers().has(name))
+            throw new Error(`timer ${name}: armed by its due(), not by ${what}`);
+        };
         return {
           in(ms: number, data: any = null) {
             return this.at(Date.now() + ms, data);
           },
           at(at: number, data: any = null) {
+            byDue("at()");
             if (ignored(`timer ${full}`)) return at;
             self.setTimer(full, at, data);
             return at;
           },
           cancel() {
+            byDue("cancel()");
             if (ignored(`cancel timer ${full}`)) return;
             self.cancelTimer(full);
           },

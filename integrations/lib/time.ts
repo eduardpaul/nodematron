@@ -5,6 +5,7 @@
 //   if (inWindow(quiet.from, quiet.to)) silent = true;
 //   wakeAt(ctx, "tick", [nextAt("06:30"), windowEdge(quiet.from, quiet.to)]);
 //   if (since(ctx.store, "awaySince", nobodyHome) > 30 * MIN) heatingOff();
+//   notify(`Open since ${hhmm(openedAt)}`);                         // "HH:MM" (hhmmss: seconds too)
 //
 // Local time is the process's (TZ). Date.now() is the clock: the harness's fake clock drives it.
 
@@ -17,6 +18,25 @@ export function minutes(hhmm: string): number {
   return +m[1] * 60 + +m[2];
 }
 
+const two = (n: number) => String(n).padStart(2, "0");
+/** A moment as ms, from ms, a Date or an ISO string (as services publish times); null if none. */
+const ms = (t: number | string | Date | null | undefined): number | null => {
+  if (t == null || t === "") return null;
+  const v = t instanceof Date ? t.getTime() : typeof t === "number" ? t : Date.parse(t);
+  return Number.isFinite(v) ? v : null;
+};
+/** The local clock at `at` as "HH:MM" (ms, a Date or an ISO string; "" for none). */
+export function hhmm(at: number | string | Date | null = Date.now()): string {
+  const t = ms(at);
+  if (t === null) return "";
+  const d = new Date(t);
+  return `${two(d.getHours())}:${two(d.getMinutes())}`;
+}
+/** The local clock at `at` as "HH:MM:SS" ("" for none). */
+export function hhmmss(at: number | string | Date | null = Date.now()): string {
+  const t = ms(at);
+  return t === null ? "" : `${hhmm(t)}:${two(new Date(t).getSeconds())}`;
+}
 /** Minutes since local midnight at `at`. */
 export function minuteOfDay(at = Date.now()): number {
   const d = new Date(at);

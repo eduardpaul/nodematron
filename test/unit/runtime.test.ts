@@ -1810,6 +1810,214 @@ test("watch changesOnly skips the replayed value; latest reads without a turn; u
   assert.equal(waited, "timeout");
 });
 
+test("watch fields: only a change of those fields calls it; the same report again, or another field, does not", async () => {
+  const t = await harness();
+  const door = await t.device("door", { contact: true, linkquality: 120 });
+  const seen: any[] = [];
+  await t.start(
+    defineService({
+      id: "w",
+      setup(ctx) {
+        ctx.watch("device/door" as any, (s: any) => seen.push(s.contact), { fields: ["contact"] });
+      },
+    }),
+  );
+  assert.deepEqual(seen, [true], "the current state, once");
+  await door.set({ contact: true, linkquality: 96 }); // a report with nothing new for it
+  await door.set({ contact: true, linkquality: 96 }); // the very same report again
+  assert.deepEqual(seen, [true]);
+  await door.set({ contact: false });
+  await door.set({ contact: false, battery: 90 });
+  await door.set({ contact: true });
+  assert.deepEqual(seen, [true, false, true]);
+});
+
+test("watch fields with changesOnly: the replay is what the first change is measured against, per id", async () => {
+  const t = await harness();
+  const a = await t.device("hall", { occupancy: true, illuminance: 10 });
+  const b = await t.device("stairs", { occupancy: false, illuminance: 3 });
+  const seen: string[] = [];
+  await t.start(
+    defineService({
+      id: "w",
+      setup(ctx) {
+        ctx.watch("device/+" as any, (s: any, id: string) => seen.push(`${id}=${s.occupancy}`), {
+          fields: ["occupancy"],
+          changesOnly: true,
+        });
+      },
+    }),
+  );
+  assert.deepEqual(seen, [], "the replay is no change");
+  await a.set({ occupancy: true, illuminance: 12 }); // still somebody there (the P1 repeats it)
+  await b.set({ occupancy: false, illuminance: 4 });
+  assert.deepEqual(seen, []);
+  await b.set({ occupancy: true });
+  await a.set({ occupancy: false });
+  assert.deepEqual(seen, ["device/stairs=true", "device/hall=false"]);
+});
+
+test("a timer with due: armed after setup and after every turn from what due() says; null cancels it", async () => {
+  const t = await harness({ at: "2026-12-10T18:00:00Z" });
+  const runs: string[] = [];
+  await t.start(
+    defineService({
+      id: "door",
+      store: { openedAt: 0, said: 0 },
+      commands: {
+        open: { doc: "", run: (ctx) => ctx.setStore({ openedAt: Date.now(), said: 0 }) },
+        close: { doc: "", run: (ctx) => ctx.setStore({ openedAt: 0 }) },
+      },
+      timers: {
+        remind: {
+          // a minute after the opening, then every 5 min, three times
+          due: (ctx) =>
+            ctx.store.openedAt && ctx.store.said < 3
+              ? ctx.store.openedAt + 60e3 + ctx.store.said * 300e3
+              : null,
+          run(ctx) {
+            runs.push(new Date().toISOString().slice(11, 19));
+            ctx.setStore({ said: ctx.store.said + 1 });
+          },
+        },
+      },
+    }),
+  );
+  assert.equal(t.store("door").$timers.remind, undefined, "not due: no timer");
+  await t.call("door", "open");
+  assert.equal(t.store("door").$timers.remind.at, Date.parse("2026-12-10T18:01:00Z"));
+  await t.advance("20m");
+  assert.deepEqual(runs, ["18:01:00", "18:06:00", "18:11:00"]);
+  assert.equal(t.store("door").$timers.remind, undefined);
+  await t.call("door", "open");
+  await t.advance("30s");
+  await t.call("door", "close");
+  assert.equal(t.store("door").$timers.remind, undefined, "closed: cancelled");
+  await t.advance("10m");
+  assert.equal(runs.length, 3);
+});
+
+test("a timer with due fires once for a time: a run that changes nothing is not run again for it", async () => {
+  const t = await harness();
+  let runs = 0;
+  const at = Date.now() + 60e3;
+  await t.start(
+    defineService({
+      id: "x",
+      commands: { poke: { doc: "", run: () => {} } },
+      timers: { once: { due: () => at, run: () => void runs++ } },
+    }),
+  );
+  await t.advance("2m");
+  await t.call("x", "poke"); // a turn: due() still answers the time it fired for
+  await t.advance("2m");
+  assert.equal(runs, 1);
+});
+
+test("a timer with due: a failing run is tried again with backoff, then due() decides again", async () => {
+  const t = await harness();
+  let tries = 0;
+  await t.start(
+    defineService({
+      id: "x",
+      store: { done: false },
+      timers: {
+        work: {
+          due: (ctx) => (ctx.store.done ? null : Date.now() + 1000),
+          run(ctx) {
+            if (++tries < 3) throw new Error("not yet");
+            ctx.setStore({ done: true });
+          },
+        },
+      },
+    }),
+  );
+  await t.advance("1m");
+  assert.equal(tries, 3, "1 s, then again 5 s and 10 s later");
+  assert.equal(t.store("x").$timers.work, undefined);
+});
+
+test("a timer with due survives a restart; it cannot be armed by hand; { run } without due is refused", async () => {
+  const t = await harness();
+  let runs = 0;
+  const spec = defineService({
+    id: "x",
+    store: { at: 0 },
+    commands: {
+      plan: { doc: "", run: (ctx) => ctx.setStore({ at: Date.now() + 10 * 60e3 }) },
+      byHand: { doc: "", run: (ctx) => ctx.timer("ping").in(1000) },
+    },
+    timers: { ping: { due: (ctx) => ctx.store.at || null, run: () => void runs++ } },
+  });
+  await t.start(spec);
+  await t.call("x", "plan");
+  await t.restart({ downFor: "15m" });
+  assert.equal(runs, 1, "overdue after the restart: runs once");
+  const r = await t.callRaw("x", "byHand");
+  assert.match(String(r.error), /armed by its due\(\)/);
+  await assert.rejects(
+    t.start(defineService({ id: "y", timers: { bad: { run: () => {} } as any } })),
+    /without due/,
+  );
+});
+
+test("a timer with due is not armed while the service is idle, also after a command it refuses", async () => {
+  const t = await harness();
+  let runs = 0;
+  await t.start(
+    defineService({
+      id: "x",
+      requires: { secrets: ["KEY"] },
+      commands: { poke: { doc: "", run: () => {} } },
+      timers: { ping: { due: () => Date.now() + 1000, run: () => void runs++ } },
+    }),
+  );
+  assert.equal((await t.callRaw("x", "poke")).code, "idle");
+  assert.equal(t.store("x")?.$timers?.ping, undefined, "idle: no timer");
+  await t.advance("1m");
+  assert.equal(runs, 0);
+});
+
+test("a timer with due is armed after a concurrent command too", async () => {
+  const t = await harness({ at: "2026-12-10T18:00:00Z" });
+  await t.start(
+    defineService({
+      id: "x",
+      store: { at: 0 },
+      commands: {
+        plan: {
+          doc: "",
+          concurrent: true,
+          run: (ctx) => ctx.setStore({ at: Date.now() + 60e3 }),
+        },
+      },
+      timers: {
+        ping: { due: (ctx) => ctx.store.at || null, run: (ctx) => ctx.setStore({ at: 0 }) },
+      },
+    }),
+  );
+  await t.call("x", "plan");
+  assert.equal(t.store("x").$timers.ping?.at, Date.parse("2026-12-10T18:01:00Z"));
+});
+
+test("a timer armed by hand before it had a due() runs once for the time both give", async () => {
+  const at = Date.parse("2026-12-10T18:01:00Z");
+  const t = await harness({
+    at: "2026-12-10T18:00:00Z",
+    store: { x: { at, $timers: { ping: { at, data: null } } } },
+  });
+  let runs = 0;
+  await t.start(
+    defineService({
+      id: "x",
+      store: { at: 0 },
+      timers: { ping: { due: (ctx) => ctx.store.at || null, run: () => void runs++ } },
+    }),
+  );
+  await t.advance("5m");
+  assert.equal(runs, 1);
+});
+
 test("calls on someone's behalf: by and via reach the command's meta", async () => {
   const t = await harness();
   let meta: any = null;
@@ -2338,11 +2546,13 @@ test("notices.answer: a pressed button is answered through the chat it came from
     defineService({
       id: "lights",
       state: { on: false },
-      chat: {
-        buttons: async (ctx, press) => {
-          ctx.setState({ on: press.data === "on" });
-          await ctx.notices.answer(press, `lights ${press.data}`);
-        },
+      setup(ctx) {
+        ctx.on("telegram/event/callback", async (m) => {
+          const press = { ...m.payload, via: "telegram" };
+          const on = press.data === "lights:on";
+          ctx.setState({ on });
+          await ctx.notices.answer(press, `lights ${on ? "on" : "off"}`);
+        });
       },
     }),
   );
@@ -2374,38 +2584,6 @@ test("harness: a notifier fails only the calls a function picks, by their argume
   chat.failing(false);
   await t.call("telegram", "send", { text: "e" });
   assert.deepEqual(chat.texts(), ["a", "b", "c", "d", "e"], "refused calls are recorded too");
-});
-
-test("chat commands and buttons declared in the spec: in $meta, run through $chat and $button", async () => {
-  const t = await harness();
-  const chat = await t.notifier();
-  await t.start(
-    defineService({
-      id: "lights",
-      state: { on: false },
-      chat: {
-        commands: {
-          lights: {
-            doc: "Lights on or off",
-            run: (ctx, { args }) => {
-              ctx.setState({ on: args === "on" });
-              return `lights ${args}`;
-            },
-          },
-        },
-        buttons: (ctx, { data }) => {
-          ctx.setState({ on: data === "on" });
-          return data === "on" ? "switched on" : "switched off";
-        },
-      },
-    }),
-  );
-  assert.deepEqual(Object.keys(t.meta("lights").chat.commands), ["lights"]);
-  assert.equal(t.meta("lights").commands.$chat.kind, "internal");
-  assert.equal(await chat.command("/lights on"), "lights on");
-  assert.equal(t.state("lights").on, true);
-  assert.equal(await chat.press("lights:off"), "switched off");
-  assert.equal(t.state("lights").on, false);
 });
 
 test("changes: a changed field is a `changed` event; summary is a line for people on $summary; kind in $meta", async () => {

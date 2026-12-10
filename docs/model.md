@@ -44,8 +44,7 @@ have a `default`. One declaration becomes:
 - a form in the studio
 - an LLM tool (`toolsFromMeta` in `runtime/tools.ts`; `ctl tools` prints them). A command's `kind`
   (`action`, `query`, `config`, `internal`) says which surfaces offer it
-- a chat command, if your chat service passes commands on, and a chat command or button declared
-  in the spec's `chat` (routed by `integrations/lib/chat.ts`)
+- a chat command, if your chat service passes commands on
 - an HTTP route, with `route: "POST /hooks/x"` on the command
 
 ## Settings
@@ -79,6 +78,12 @@ decides whether it can run without it.
   durable (kept in `$store`), they survive a restart and fire once if overdue. Setting the same name
   again moves it. A handler that throws is retried after 5 s, doubling to 5 min. With a key,
   `ctx.timer("remind", noticeId)` is one timer per key; the handler gets the key.
+- A timer that says when it is due: `timers: { remind: { due: (ctx) => time | null, run(ctx) {…} } }`.
+  After every turn the runtime asks `due()` and arms, moves or cancels the timer to match, so no
+  handler has to re-arm it when what it depends on changes (a door opened, somebody seen). `run`
+  should change what `due()` answers: the time it fired for is not armed again (a restart may run
+  it once more for it). It is never armed by hand (`ctx.timer(name).at()` throws); `due()` runs
+  after every turn, so keep it cheap.
 - `schedules: { nightly: { cron: "10 3 * * *", run(ctx) {…} } }`: cron in local time (`TZ`),
   durable, a missed run caught up once.
 - RxJS timers and `ctx.every` are in memory: use them to *recognise* things (debounce, "lasts 1 s"),
@@ -86,7 +91,8 @@ decides whether it can run without it.
 - `wakeAt(ctx, "tick", [t1, t2, null])` (`integrations/lib/holds.ts`) sets one durable timer at the
   earliest of several deadlines, or cancels it when none is left. It serves holds, and anything with
   several deadlines; `integrations/lib/time.ts` adds `nextAt("06:30")`, `inWindow(from, to)`,
-  `windowEdge` and `since(store, key, condition)` ("has lasted N minutes", across restarts).
+  `windowEdge`, `since(store, key, condition)` ("has lasted N minutes", across restarts) and
+  `hhmm(at)` / `hhmmss(at)` (the local clock of a moment: ms, a Date or an ISO string).
 
 ## Holds
 
@@ -220,6 +226,7 @@ cause, only while the service runs):
 | `ctx.event$("doorbell", "press")` | an event's payload |
 | `ctx.mqtt$("zigbee2mqtt/porch-motion")` | any topic: `{ topic, payload, text }` |
 | `ctx.on(…)`, `ctx.watch(…)` | the simple forms, built on the same streams |
+| `ctx.watch("device/door", fn, { fields: ["contact"], changesOnly: true })` | only when one of those fields changed (per id): a device's report with nothing new for them (link quality, the same detection again) does not call `fn`; with `changesOnly` the current state is what the first change is measured against, so the replay at a start is no change either |
 
 Import operators from `runtime/rx.ts` (RxJS's single-file build, much lighter). Streams are cold:
 `share()` one used twice. A stream that throws is logged and subscribed again.

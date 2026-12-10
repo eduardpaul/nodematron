@@ -69,7 +69,7 @@ export const CONTRACTS: Record<string, Contract> = {
     },
   },
   chat: {
-    doc: "A chat people type in: it routes /commands and button presses to the services that declare them (`chat` in their spec; integrations/lib/chat.ts).",
+    doc: "A chat people type in: what they type is a `command` or `message` event, a pressed button a `callback` event.",
     commands: {
       answer: {
         optional: true,

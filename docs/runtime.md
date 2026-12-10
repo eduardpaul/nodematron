@@ -40,6 +40,8 @@ guarantee below is a test with a fake clock and an in-memory broker (`test/unit/
 - Timers longer than `setTimeout`'s 24.8-day limit wait in steps.
 - `schedules` are cron in local time, durable, a missed run caught up once.
 - A wall-clock jump (NTP after boot) re-arms timers.
+- A timer with `due` is armed after every turn from what `due()` answers; it is not armed again
+  for a time it fired for (at least once across a restart), and a failing run keeps its backoff.
 
 **Stopping** (restart, reload, settings change, watchdog)
 - The old instance's late answers change nothing: its state, store, timers, events and publishes are

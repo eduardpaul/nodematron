@@ -223,6 +223,23 @@ export default defineService({ id: "y", kind: "automation", state: {},
   );
 });
 
+test("a timer with due: its run is the handler, and its trigger says it arms itself", () => {
+  const m = reflect(
+    "z.ts",
+    `import { defineService } from "../runtime/host.ts";
+export default defineService({ id: "z", kind: "automation", state: {}, store: { at: 0 },
+  timers: { remind: { due: (ctx) => ctx.store.at || null, run(ctx) { ctx.emit("said"); } } },
+});`,
+  );
+  const h = m.handlers.find((x) => x.kind === "timer")!;
+  assert.ok(h, "a handler for the timer");
+  assert.equal(h.label, "⏱ timer remind (when due)");
+  assert.deepEqual(
+    fx(h).map((e) => e.target),
+    ["said"],
+  );
+});
+
 test("the service kit reads without warnings: a loop's and a link's callbacks are handlers with their effects", () => {
   const m = reflect(
     "kit.ts",

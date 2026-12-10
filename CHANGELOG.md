@@ -78,8 +78,7 @@ table is in [docs/runtime.md](docs/runtime.md#speed).
   edited is replaced by a silent one.
 - `ctx.notify` to an audience through several notifiers, with a durable `$outbox`;
   `ctx.notices.edit` and `delete`; `lib/alerts.ts` (raise, remind, acknowledge, quiet hours, clear);
-  chat commands and buttons declared in the spec (`chat`) and routed by `lib/chat.ts`; contracts
-  `notifier`, `chat`, `device`, `light` checked at start; `$summary`; `toolsFromMeta` and `ctl tools`;
+  contracts `notifier`, `chat`, `device`, `light` checked at start; `$summary`; `toolsFromMeta` and `ctl tools`;
   `home` holds people, the owner, quiet hours and shared addresses (`fromHome`).
 
 ### The service kit
@@ -99,7 +98,11 @@ table is in [docs/runtime.md](docs/runtime.md#speed).
   "switch off only what it switched on", manual orders, leases. `z2m`'s `set` takes a level in
   percent, a hex colour, a fade, and can wait for the report.
 - Helpers `lib/keep.ts` (bounded and expiring collections) and `lib/time.ts` (`inWindow`, `nextAt`,
-  `since`).
+  `since`, `hhmm`, `hhmmss`); `personName(from)` in `lib/chat.ts`.
+- `ctx.watch(id, fn, { fields })`: only when those fields change, not for every report of a device
+  (with `changesOnly`, not for the replay at a start either).
+- Timers that say when they are due: `timers: { x: { due(ctx), run(ctx) } }`, armed, moved or
+  cancelled by the runtime after every turn. The studio draws them as timers.
 
 ### Running and changing a house
 

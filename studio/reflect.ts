@@ -495,7 +495,6 @@ const SPEC_KEYS = new Set([
   "validateSettings",
   "changes",
   "summary",
-  "chat",
 ]);
 const CREATE = new Set(["combineLatest", "merge", "zip", "race", "concat", "forkJoin"]);
 const ARRAY_ITER = new Set([
@@ -2296,7 +2295,15 @@ function analyze(m: ServiceModel, src: string, r: any) {
               label: `⏱ timer ${t}`,
               range: [tp.key.start, tp.key.end],
             };
-            model.timers[t] = handlerOf(model, "timer", t, trig.label, trig, tp, specFn(tp), tc);
+            // { due, run }: the runtime arms it from due(); run is what it does
+            let fnNode = specFn(tp);
+            if (tp.value?.type === "ObjectExpression") {
+              const tv: any = {};
+              for (const [tk, tkp] of propsDeep(tp.value)) tv[tk] = tkp;
+              fnNode = tv.run ? specFn(tv.run) : null;
+              if (tv.due) trig.label = `⏱ timer ${t} (when due)`;
+            }
+            model.timers[t] = handlerOf(model, "timer", t, trig.label, trig, tp, fnNode, tc);
           }
           break;
         case "schedules":

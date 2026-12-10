@@ -174,6 +174,17 @@ export type SettingsOf<Se> = {
 };
 type PayloadsOf<E> = { [K in keyof E]: E[K] extends { payload: infer P } ? DataOf<P> : any };
 
+/** A durable timer's handler (armed with ctx.timer), or a timer that says when it is due: after
+ * every turn the runtime asks due() and arms, moves or cancels it (null: not due). run should
+ * change what due() answers: the time it fired for is not armed again. */
+export type TimerSpec<X> =
+  | ((ctx: X, data: any, key?: string) => any)
+  | {
+      due: (ctx: X) => number | null | undefined | false;
+      run: (ctx: X) => any;
+      doc?: string;
+    };
+
 export type Timer = {
   in(ms: number, data?: any): number;
   at(at: number, data?: any): number;
@@ -300,29 +311,6 @@ export type NotifyOptions = {
   [k: string]: any;
 };
 
-/** A chat command a service declares (`chat.commands`): "/home args" in a chat. */
-export type ChatInput = {
-  command: string;
-  /** What follows the command. */
-  args: string;
-  text?: string;
-  chat?: any;
-  from?: any;
-  message_id?: any;
-  /** The chat service it came through. */
-  via?: string;
-};
-/** A button a service's message carried ("<service>:<data>"), pressed. */
-export type ButtonPress = {
-  /** The data after "<service>:". */
-  data: string;
-  chat?: any;
-  from?: any;
-  message_id?: any;
-  callback_id?: any;
-  via?: string;
-};
-
 /** What a service sees. S: its state, St: its store, Ev: its events' payloads, Se: its settings,
  * L: its memory per instance (`local`). */
 export interface Ctx<
@@ -379,8 +367,9 @@ export interface Ctx<
     edit(sent: Sent, patch: { text?: string; buttons?: any[] }): Promise<void>;
     delete(sent: Sent): Promise<void>;
     /** Answers a button press (the short text shown to who pressed it) through the chat it came
-     * from (`press.via`); a press without a callback_id is not answered. */
-    answer(press: Pick<ButtonPress, "callback_id" | "via">, text?: string): Promise<void>;
+     * from (`press.via`, a chat service's id; without it, every chat that answers presses); a
+     * press without a callback_id is not answered. */
+    answer(press: { callback_id?: any; via?: string }, text?: string): Promise<void>;
   };
   /** Its settings (declared in `settings`, set in the app: studio, chat, `ctl call <id> settings`).
    * A change restarts the service (or calls its onSettings). */
@@ -412,11 +401,17 @@ export interface Ctx<
   react<T>(stream$: Obs<T>, fn: (value: T) => any): void;
   /** Simple forms: events ("doorbell/event/press") or raw MQTT ("mqtt:hap/#"). */
   on(pattern: string, fn: (m: Msg) => any): void;
-  /** Simple form of states$: fn(state, id). changesOnly: not the current state, only changes. */
+  /** Simple form of states$: fn(state, id). changesOnly: not the current state, only changes.
+   * fields: only when one of these fields changed (a device that reports its link quality every
+   * minute does not call fn for each report); with changesOnly, the current state is what the
+   * first change is measured against, so the replay at a start is no change either. */
   watch<P extends Pattern>(
     pattern: P,
     fn: (state: Each<P>["state"], id: Each<P>["id"]) => any,
-    opts?: { changesOnly?: boolean },
+    opts?: {
+      changesOnly?: boolean;
+      fields?: readonly (keyof NonNullable<Each<P>["state"]> & string)[];
+    },
   ): void;
   /** Another service's current state. */
   get<K extends ServiceId>(service: K): Promise<StateOf<K> | null>;
@@ -525,18 +520,6 @@ export type RouteDef<Cx = any> =
   | ((ctx: Cx, req: HttpIn) => HttpOut | Promise<HttpOut>)
   | RouteSpec<Cx>;
 
-/** Chat commands and buttons a service declares; chat services route them (integrations/lib/chat.ts). */
-export type ChatSpec<Cx = any> = {
-  /** "/name args": the answer, if any, is sent back to the chat. */
-  commands?: Record<
-    string,
-    { doc: string; access?: "household" | "owner"; run: (ctx: Cx, input: ChatInput) => any }
-  >;
-  /** A button of one of its messages ("<id>:<data>") was pressed: the answer, if text, is shown
-   * to who pressed it. */
-  buttons?: (ctx: Cx, press: ButtonPress) => any;
-};
-
 /** What a service needs to work: without them it stays idle (no setup, timers or routes), sets
  * state.error, says why once, and refuses its commands (all but `settings`) with the reason. */
 export type Requires = { settings?: string[]; secrets?: string[] };
@@ -567,14 +550,13 @@ export type ServiceSpec = {
   changes?: string[];
   /** One line for people about the state ("On until 21:05"): published as $summary. */
   summary?: (state: any) => string;
-  chat?: ChatSpec;
   /** Types of state fields whose default says too little (null, {}, []). */
   types?: Schema;
   /** The state may carry fields not listed (a device mirrors what it reports). */
   openState?: boolean;
   commands?: Record<string, CommandSpec>;
   events?: Record<string, EventDef>;
-  timers?: Record<string, (ctx: any, data: any, key?: string) => any>;
+  timers?: Record<string, TimerSpec<any>>;
   schedules?: Record<string, ScheduleSpec>;
   /** HTTP routes on the runtime's server: "POST /hooks/build": (ctx, req) => answer, or a
    * RouteSpec with checks. */
@@ -647,7 +629,6 @@ export function defineService<
   settings?: Se;
   onSettings?: (ctx: C<S, St, Ty, E, Se, L>, changed: (keyof Se & string)[]) => any;
   watchdogs?: Record<string, WatchdogSpec<C<S, St, Ty, E, Se, L>>>;
-  chat?: ChatSpec<C<S, St, Ty, E, Se, L>>;
   commands?: {
     [K in keyof A]: {
       doc: string;
@@ -667,7 +648,7 @@ export function defineService<
       ) => any;
     };
   };
-  timers?: Record<string, (ctx: C<S, St, Ty, E, Se, L>, data: any, key?: string) => any>;
+  timers?: Record<string, TimerSpec<C<S, St, Ty, E, Se, L>>>;
   schedules?: Record<
     string,
     {

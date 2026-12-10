@@ -78,8 +78,14 @@ Rules (the studio draws services from their code, and tests depend on them):
   A store whose shape changes gets `storeVersion` and `migrate`.
 - **Time.** RxJS timers only to *recognise* things (debounce, "lasts 1 s"); anything that must
   *happen* later is a durable `ctx.timer` (by key: `ctx.timer("remind", id)`) or a `schedules`
-  entry. Use `Date.now()` / `new Date()`: the fake clock drives them in tests. Windows and times of
-  day: `integrations/lib/time.ts` (`inWindow`, `nextAt`, `since`).
+  entry; when the time follows from state (an hour after the door opened, a minute after the last
+  detection), declare it: `timers: { remind: { due: (ctx) => time | null, run } }`, armed by the
+  runtime after every turn, instead of re-arming it in each handler. Use `Date.now()` / `new Date()`: the fake clock drives them in tests. Windows and times of
+  day: `integrations/lib/time.ts` (`inWindow`, `nextAt`, `since`, `hhmm`).
+- **Watch what matters.** A device reports often (link quality, the same detection again):
+  `ctx.watch("device/door", fn, { fields: ["contact"], changesOnly: true })` calls `fn` only when
+  those fields change, and not for the replay at a start. A chat user's name: `personName(from)`
+  (`integrations/lib/chat.ts`).
 - **Keep turns short.** What waits on the outside world runs beside the turn: `ctx.background(work,
   then)`, `ctx.sleep`, `ctx.until(id, predicate, ms)`, and a poll is `ctx.loop(name, { every, work,
   run })`, never a hand-made loop with an in-flight flag.
@@ -117,8 +123,9 @@ Rules (the studio draws services from their code, and tests depend on them):
   service idle with the reason. Tests, type generation, dry runs and new installs start everything.
 - **People.** `ctx.notify(text, { to: "owner", buttons, durable, per })` (`per`: what only one
   notifier takes, so one call reaches them all); `ctx.notices.edit`/`delete`/`answer`; alerts that
-  remind and clear, one notice for a family of them (`group`): `integrations/lib/alerts.ts`; chat
-  commands and buttons in the spec's `chat`.
+  remind and clear, one notice for a family of them (`group`): `integrations/lib/alerts.ts`; what
+  people type and press are the chat service's `command`, `message` and `callback` events
+  (`ctx.on("telegram/event/callback", …)`).
 - **The only disk is a journal.** State, store and timers stay on the broker. What does not fit a
   retained message and must outlive a restart (a trace, a history) is lines in files by the hour:
   `integrations/lib/journal.ts`, under `ctx.env("DATA_DIR")`, in memory without one and in a dry

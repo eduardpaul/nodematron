@@ -72,8 +72,7 @@ percent, `color.hex`, a fade, and can wait for the report that confirms it.
 
 **People.** `ctx.notify` to an audience through several notifiers, with a durable `$outbox`, and
 `ctx.notices.edit`/`delete`; `lib/alerts.ts` (raise, remind, acknowledge, quiet hours, clear);
-chat commands and buttons declared in the spec (`chat`) and routed by `lib/chat.ts`; contracts
-`notifier`, `chat`, `device`, `light` checked at start and typed (`Providing<"light">`); `$summary`;
+contracts `notifier`, `chat`, `device`, `light` checked at start and typed (`Providing<"light">`); `$summary`;
 one `toolsFromMeta` for the assistant and `ctl tools`; `home` holds people, the owner, quiet hours,
 who is at home and shared addresses.
 

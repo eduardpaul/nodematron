@@ -1003,7 +1003,7 @@ export class Harness {
   /** A notifier and chat (like the house chat) built from the contracts: records what is sent
    * (send, edit, delete, answer, file, register). `failing()` makes it refuse (every call, or the
    * ones a function picks by their arguments), `delay(ms)` makes it slow; `press`, `command`,
-   * `message` and `voice` act as a person in the chat. */
+   * `message` and `voice` act as a person in the chat (its events). */
   async notifier(id = "telegram") {
     type Refuse = (args: any, command: string) => boolean | string | null | undefined;
     const down = `${id} does not answer`;
@@ -1036,7 +1036,6 @@ export class Harness {
         register: answer("register", () => ({ ok: true })),
       },
     });
-    const self = this;
     return Object.assign(f, {
       /** Its commands fail (with this reason) until failing(false). A function fails only the
        * calls it picks, by their arguments and the command's name: the sends to one chat
@@ -1054,29 +1053,15 @@ export class Harness {
       texts(): string[] {
         return f.of("send").map((a: any) => a.text);
       },
-      /** A person presses a button whose data is "<service>:<payload>": the service's $button
-       * runs, as the chat service would route it; answers what it returns. */
+      /** A person presses a button whose data is `data`: its `callback` event. */
       async press(data: string, extra: Record<string, any> = {}) {
-        const i = data.indexOf(":");
-        const service = data.slice(0, i),
-          rest = data.slice(i + 1);
-        const value = await self.call(
-          service,
-          "$button",
-          { data: rest, chat: "owner", from: "owner", via: id, ...extra },
-          { by: extra.by ?? "owner", via: id },
-        );
         await f.emit("callback", { data, chat: "owner", from: "owner", ...extra });
-        return value;
       },
-      /** A person types "/command args": the service that declares it answers (its $chat). */
+      /** A person types "/command args": its `command` event. */
       async command(line: string, extra: Record<string, any> = {}) {
         const m = /^\/(\S+)\s*(.*)$/s.exec(line.trim());
         if (!m) throw new Error(`not a command: ${line}`);
         const [, command, args] = m;
-        const owner = [...self.host.registry.values()].find(
-          (x: any) => x?.chat?.commands?.[command],
-        );
         await f.emit("command", {
           command,
           args,
@@ -1085,13 +1070,6 @@ export class Harness {
           from: "owner",
           ...extra,
         });
-        if (!owner) return undefined;
-        return self.call(
-          owner.id,
-          "$chat",
-          { command, args, text: line, chat: "owner", from: "owner", via: id, ...extra },
-          { by: extra.by ?? "owner", via: id },
-        );
       },
       /** A person writes a message. */
       async message(text: string, extra: Record<string, any> = {}) {

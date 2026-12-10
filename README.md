@@ -115,8 +115,7 @@ What each release changed: [CHANGELOG.md](CHANGELOG.md).
   transports, typed helpers; orders that are confirmed and retried, ownership and leases beside
   `holds`.
 - People: notices to an audience through several notifiers, alerts (also one notice for a group),
-  chat commands and buttons declared in the spec, contracts checked at start, `$meta` that tells
-  surfaces and LLM tools what a command is for.
+  contracts checked at start, `$meta` that tells surfaces and LLM tools what a command is for.
 - Test harness: in-memory broker, fake clock, fake HTTP, devices, chats and transports, restarts,
   a real dry run, timelines with causes.
 - Looking back: a trace that outlives a restart and answers by time (`ctl why --at`, `ctl trace`);
