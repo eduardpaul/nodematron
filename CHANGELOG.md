@@ -58,6 +58,12 @@ has run in a house for a while.
 - The pinned Bun, in the images, `npm run setup` and CI (it was 1.4.5). An idle runtime takes ~10 %
   less memory; the images are ~60 MB bigger, most of it Bun's own binary.
 
+### Dependencies
+
+- `mqtt-packet`, which the runtime imports, is in `package.json`. It was there only because `mqtt`
+  brings it: an install that keeps packages apart (`bun install --linker isolated`) did not start.
+- The workflows' actions run on Node 24. Dependabot proposes updates once a month.
+
 ### Faster
 
 The same house (`bench/house.ts`: 40 devices, 30 automations) on 1.0.0 and on this version; the

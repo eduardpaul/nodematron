@@ -32,6 +32,7 @@ import { secret } from "./secrets.ts";
 export { matches } from "./match.ts";
 
 // mqtt-packet builds 65,536 Buffers for packet ids on its first write: 8-13 MB for nothing.
+// It has to be the copy that mqtt uses: package.json keeps the major version that mqtt asks for.
 mqttPacket.writeToStream.cacheNumbers = false;
 
 export type Props = Record<string, string>;

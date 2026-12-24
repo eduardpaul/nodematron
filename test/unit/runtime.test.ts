@@ -1,5 +1,6 @@
 // The runtime's guarantees, each with the failure it prevents. In memory, fake clock.
 
+import { createRequire } from "node:module";
 import { Bus, brokerLogin, matches, redact } from "../../runtime/bus.ts";
 import { nextCron, parseCron } from "../../runtime/cron.ts";
 import { defineService, Host, watchAction, writeTypes } from "../../runtime/host.ts";
@@ -2725,4 +2726,12 @@ test("a message goes to the handlers of the subscription it came for; one that u
   assert.ok(!bus.handlers.some((h) => h.filter.startsWith("x/")));
   await t.publish("x/3", 3);
   assert.equal(got.length, 3, "nobody is left on x/");
+});
+
+test("bus: the mqtt-packet it sets up is the one mqtt uses", () => {
+  // two copies (another major version in package.json) would undo cacheNumbers = false, silently
+  const ours = createRequire(import.meta.url);
+  const mqtts = createRequire(ours.resolve("mqtt"));
+  assert.equal(ours.resolve("mqtt-packet"), mqtts.resolve("mqtt-packet"));
+  assert.equal(mqtts("mqtt-packet").writeToStream.cacheNumbers, false);
 });

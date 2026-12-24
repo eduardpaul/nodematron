@@ -1,0 +1,25 @@
+# Once a month, a pull request with what is new; CI tests it. Bun is not here: its version is in
+# several files that change together (tools/setup.sh, Dockerfile, ci.yml, package.json).
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      packages:
+        patterns: ["*"]
+        # on its own: the studio uses its API, and one internal part of it (endCompiler)
+        exclude-patterns: ["typescript"]
+    ignore:
+      # the runtime sets up the copy that mqtt uses: its major version follows mqtt's
+      - dependency-name: mqtt-packet
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
