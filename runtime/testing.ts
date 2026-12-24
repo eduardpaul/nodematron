@@ -353,7 +353,7 @@ const recorder = (): Recorder => {
     calls: [],
     last(command) {
       const c = command ? r.calls.filter((x) => x.command === command) : r.calls;
-      return c.length ? c[c.length - 1].args : undefined;
+      return c.length ? c[c.length - 1]!.args : undefined;
     },
     of(command) {
       return r.calls.filter((x) => x.command === command).map((x) => x.args);
@@ -460,7 +460,7 @@ export class Harness {
     this.t0 = Date.now();
     // times in the timeline are shown in the offset the test was written in (at: "…+01:00")
     const off = typeof opts.at === "string" ? /([+-])(\d\d):?(\d\d)$/.exec(opts.at) : null;
-    this.offsetMs = off ? (off[1] === "-" ? -1 : 1) * (+off[2] * 60 + +off[3]) * 60e3 : 0;
+    this.offsetMs = off ? (off[1] === "-" ? -1 : 1) * (+off[2]! * 60 + +off[3]!) * 60e3 : 0;
   }
 
   async boot() {
@@ -818,7 +818,7 @@ export class Harness {
     const out: string[] = [];
     for (let i = log.findLastIndex((m) => m.topic === topic); i >= 0 && out.length < 30; ) {
       out.push(this.line(i, index));
-      const c = log[i].props["x-cause"];
+      const c = log[i]!.props["x-cause"];
       i = c && index.has(c) && index.get(c)! < i ? index.get(c)! : -1;
     }
     return out;
@@ -862,7 +862,7 @@ export class Harness {
     return ix;
   }
   private line(i: number, index: Map<string, number>) {
-    const m = this.broker.log[i];
+    const m = this.broker.log[i]!;
     const client = m.from.replace(/-[0-9a-f]{8}$/, ""); // tester-1a2b3c4d → tester
     const who =
       m.props["x-src"] ||
@@ -925,11 +925,11 @@ export class Harness {
     await this.start({
       id: spec.id,
       kind: spec.kind || "fake",
-      provides: spec.provides,
+      ...(spec.provides ? { provides: spec.provides } : {}),
       state: spec.state || {},
       openState: true,
       ...(spec.alwaysPublish ? { alwaysPublish: true } : {}),
-      events: spec.events,
+      ...(spec.events ? { events: spec.events } : {}),
       commands,
     });
     return Object.assign(rec, {
@@ -1017,7 +1017,7 @@ export class Harness {
       return value(a);
     };
     const contract = (c: string) =>
-      Object.fromEntries(Object.entries(CONTRACTS[c].events || {}).map(([k, v]) => [k, v]));
+      Object.fromEntries(Object.entries(CONTRACTS[c]!.events || {}).map(([k, v]) => [k, v]));
     const f = await this.fake({
       id,
       kind: "integration",

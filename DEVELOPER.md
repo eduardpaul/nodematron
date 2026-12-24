@@ -1,7 +1,7 @@
 # Developer loop
 
 Recipes for working on services and on the framework. Rules for services: [AGENTS.md](AGENTS.md).
-Setup once: `npm run setup` (Bun 1.4.5 in `.tools/`, packages, `services/` from `starter/` if
+Setup once: `npm run setup` (Bun 1.5.0 in `.tools/`, packages, `services/` from `starter/` if
 missing).
 
 | Step | Command |

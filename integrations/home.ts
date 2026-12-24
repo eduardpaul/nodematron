@@ -137,7 +137,7 @@ export default defineService({
         const was = people[id];
         if (!was && !name) throw new Error("a new person needs a name");
         people[id] = {
-          name: name ?? was.name,
+          name: name ?? was!.name,
           ...((chat ?? was?.chat) !== undefined ? { chat: chat ?? was?.chat } : {}),
         };
         ctx.setState({ people });

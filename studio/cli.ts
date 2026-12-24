@@ -4,6 +4,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { edges, type Handler, reflect, type ServiceModel, type Stream } from "./reflect.ts";
+import { closeParser } from "./syntax.ts";
 
 export const isServiceFile = (f: string) =>
   /\.(ts|js)$/.test(f) &&
@@ -12,11 +13,9 @@ export const isServiceFile = (f: string) =>
   !/\.test\.(ts|js)$/.test(f) &&
   !f.endsWith(".d.ts");
 
-export function loadAll(dir: string): ServiceModel[] {
-  return readdirSync(dir)
-    .filter(isServiceFile)
-    .sort()
-    .map((f) => reflect(join(dir, f), readFileSync(join(dir, f), "utf8")));
+export function loadAll(dir: string): Promise<ServiceModel[]> {
+  const files = readdirSync(dir).filter(isServiceFile).sort();
+  return Promise.all(files.map((f) => reflect(join(dir, f), readFileSync(join(dir, f), "utf8"))));
 }
 export function streamText(s: Stream): string {
   if (s.kind === "source") return s.trigger.label.replace(/^← /, "");
@@ -48,8 +47,8 @@ function summary(m: ServiceModel, pad = "") {
 
 if (import.meta.main ?? process.argv[1]?.endsWith("cli.ts")) {
   const [cmd, path] = process.argv.slice(2);
-  if (cmd === "reflect") {
-    const m = reflect(path, readFileSync(path, "utf8"));
+  if (cmd === "reflect" && path) {
+    const m = await reflect(path, readFileSync(path, "utf8"));
     console.log(
       JSON.stringify(
         m,
@@ -60,10 +59,10 @@ if (import.meta.main ?? process.argv[1]?.endsWith("cli.ts")) {
         2,
       ),
     );
-  } else if (cmd === "summary") {
+  } else if (cmd === "summary" && path) {
     const ms = statSync(path).isDirectory()
-      ? loadAll(path)
-      : [reflect(path, readFileSync(path, "utf8"))];
+      ? await loadAll(path)
+      : [await reflect(path, readFileSync(path, "utf8"))];
     for (const m of ms) summary(m);
     console.log("\nedges:");
     for (const e of edges(ms))
@@ -71,4 +70,5 @@ if (import.meta.main ?? process.argv[1]?.endsWith("cli.ts")) {
         `  ${e.from} --${e.how}--> ${e.to}${e.dynamic ? `  (dynamic: ${e.dynamic})` : ""}`,
       );
   } else console.log("usage: studio/cli.ts summary <dir|file> | reflect <file>");
+  await closeParser();
 }

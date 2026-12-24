@@ -116,8 +116,8 @@ function signature(m: ServiceModel, skip: string): string {
   ]);
 }
 
-export function edit(file: string, src: string, op: EditOp): EditResult {
-  const before = reflect(file, src);
+export async function edit(file: string, src: string, op: EditOp): Promise<EditResult> {
+  const before = await reflect(file, src);
   if (before.errors.length)
     throw new EditRefused(
       `${file} does not parse (${before.errors[0]}): fix it in the editor first`,
@@ -165,7 +165,7 @@ export function edit(file: string, src: string, op: EditOp): EditResult {
   } else if (op.op === "setCallArgs") {
     const found = effectsAt(before, op.at).filter((x) => x.effect.kind === "call");
     if (!found.length) throw new EditRefused("there is no ctx.call there");
-    const { effect, handlers } = found[0];
+    const { effect, handlers } = found[0]!;
     if (effect.helper)
       throw new EditRefused(
         `this call is in the function ${effect.helper}(), which ${handlers.length > 1 ? `${handlers.length} handlers use (${handlers.join("; ")})` : "other code may use"}: change it in the editor`,
@@ -196,7 +196,7 @@ export function edit(file: string, src: string, op: EditOp): EditResult {
   } else throw new EditRefused(`unknown edit ${(op as any).op}`);
 
   const out = apply(src, [{ start: range[0], end: range[1], text: newText }]);
-  const model = reflect(file, out);
+  const model = await reflect(file, out);
   if (model.errors.length)
     throw new EditRefused(`edit refused, the result does not parse: ${model.errors[0]}`);
   if (!check(model)) throw new EditRefused("edit refused: the value does not read back as written");

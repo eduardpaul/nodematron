@@ -86,7 +86,7 @@ test("an order not confirmed goes again, then fails, told once; the device answe
   assert.equal(t.state("driver").result, "failed");
   assert.equal(lamp.of("set").length, 3);
   assert.equal(told.length, 1);
-  assert.match(told[0], /did not confirm/);
+  assert.match(told[0]!, /did not confirm/);
   lamp.silent(false);
   await lamp.set({ state: "ON" });
   assert.deepEqual(told.at(-1), "back");

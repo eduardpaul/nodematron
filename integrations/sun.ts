@@ -23,11 +23,11 @@ const iso = (t: number | null | undefined) => (t == null ? null : new Date(t).to
 export function compute(p: Place, margin: number, now = Date.now()) {
   const [y, m, d] = solarDate(now, p.longitude);
   const days = [-1, 0, 1, 2].map((k) => sunDay(y, m, d + k, p.latitude, p.longitude));
-  const today = days[1];
+  const today = days[1]!;
   const nights: { from: number; until: number }[] = [];
   for (let i = 0; i < 3; i++) {
-    const a = days[i],
-      b = days[i + 1];
+    const a = days[i]!,
+      b = days[i + 1]!;
     if (a.sunset !== null && b.sunrise !== null)
       nights.push({ from: a.sunset + margin, until: b.sunrise - margin });
   }
@@ -58,7 +58,9 @@ function update(ctx: CtxOf<typeof sun>) {
   if (dark !== ctx.state.dark) ctx.emit("changed", { dark });
   // only what changed: a retained state message per change, not per wake-up
   const patch = Object.fromEntries(
-    Object.entries(next).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(ctx.state[k])),
+    Object.entries(next).filter(
+      ([k, v]) => JSON.stringify(v) !== JSON.stringify(ctx.state[k as keyof typeof next]),
+    ),
   );
   if (Object.keys(patch).length) ctx.setState(patch);
   l.nextAt = c.next;

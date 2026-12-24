@@ -38,7 +38,7 @@ for (const [n, s] of Object.entries(state)) {
 }
 await c.subscribeAsync("zigbee2mqtt/+/set");
 c.on("message", (topic, buf) => {
-  const name = topic.split("/")[1];
+  const name = topic.split("/")[1]!;
   const patch = JSON.parse(buf.toString());
   if (patch.state === "TOGGLE") patch.state = state[name]?.state === "ON" ? "OFF" : "ON";
   state[name] = { ...(state[name] || {}), ...patch };

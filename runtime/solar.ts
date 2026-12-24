@@ -105,6 +105,6 @@ export function localDate(at: number, timeZone: string): [number, number, number
   })
     .format(new Date(at))
     .split("-")
-    .map(Number);
+    .map(Number) as [number, number, number];
   return [y, m - 1, d];
 }

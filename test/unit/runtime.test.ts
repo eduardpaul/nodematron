@@ -443,7 +443,7 @@ test("routes: an HTTP webhook runs in the service's turn", async () => {
 
 test("fake HTTP, env and secrets reach the service through ctx", async () => {
   const t = await harness({ env: { CITY: "Madrid" }, secrets: { API_KEY: "k" } });
-  t.http.on("GET", "api.example/weather", (req) => ({ temp: 12, auth: req.bearer }));
+  t.http.on("GET", "api.example/weather", (req: any) => ({ temp: 12, auth: req.bearer }));
   await t.start(
     defineService({
       id: "w",
@@ -765,8 +765,8 @@ test("harness: why() follows the causes back, through a foreign message that has
   await t.publish("zigbee2mqtt/button", { action: "on" });
   const why = t.why("lamp");
   assert.equal(why.length, 2);
-  assert.match(why[0], /lamp +lamp\/state  \{"on":true\}  ← #\d+$/);
-  assert.match(why[1], /outside +zigbee2mqtt\/button  \{"action":"on"\}$/);
+  assert.match(why[0]!, /lamp +lamp\/state  \{"on":true\}  ← #\d+$/);
+  assert.match(why[1]!, /outside +zigbee2mqtt\/button  \{"action":"on"\}$/);
   assert.deepEqual(t.why("zigbee2mqtt/button").length, 1, "a topic works too");
 });
 
@@ -1215,7 +1215,7 @@ test("hot reload: a service reloads, a helper reloads its users; packages, types
     ["services.d.ts", "ignore"],
     ["hello.test.ts", "ignore"],
     [".hello.ts.1234_5.ts", "ignore"],
-    ["lib/.studio-check-ab12-words.ts", "ignore"],
+    ["lib/.words.ts.studio-0a1b2c", "ignore"],
     ["lib/.words.0123456789ab.ts", "ignore"],
     ["tools/pair-tv.ts", "ignore"],
     ["notes.md", "ignore"],
@@ -1553,7 +1553,7 @@ test("each service's log lines are on home/<id>/$log, for any client", async () 
   );
   const lines = t.messages("home/talk/$log").map((m) => m.payload);
   assert.ok(lines.some((l) => l.level === "warn" && l.text.includes("something to see")));
-  assert.equal(t.messages("home/talk/$log")[0].retain, false);
+  assert.equal(t.messages("home/talk/$log")[0]!.retain, false);
 });
 
 test("volatile state: reset when the service stops and when it starts after a crash", async () => {
@@ -1715,9 +1715,9 @@ test("ctx.loop: one round at a time, work outside the turn, backoff on failure, 
   await t.advance("30s");
   const gaps = at
     .slice(from)
-    .map((x, i, a) => (i ? x - a[i - 1] : 0))
+    .map((x, i, a) => (i ? x - a[i - 1]! : 0))
     .slice(1);
-  assert.ok(gaps[0] < gaps[gaps.length - 1], `backs off: ${gaps.join(", ")}`);
+  assert.ok(gaps[0]! < gaps[gaps.length - 1]!, `backs off: ${gaps.join(", ")}`);
   assert.equal(loop.error, "device away");
   assert.equal(t.logs.filter((l) => l.includes("loop poll: device away")).length, 1, "said once");
   fail = false;
@@ -2251,7 +2251,7 @@ test("udp and ws from ctx: faked in tests, closed on stop, silent in a dry run",
   assert.ok(t.retained("home/net/$wiring").out.includes("udp:192.0.2.5:54321"));
   await t.stop("net");
   assert.equal(ws.closed, true);
-  assert.equal(t.net.udps[0].closed, true);
+  assert.equal(t.net.udps[0]!.closed, true);
 
   const d = await harness({ dryRun: true });
   await d.start(
@@ -2261,7 +2261,7 @@ test("udp and ws from ctx: faked in tests, closed on stop, silent in a dry run",
     }),
   );
   await d.call("dry", "go");
-  assert.equal(d.net.udps[0].sent.length, 0, "a dry run sends nothing");
+  assert.equal(d.net.udps[0]!.sent.length, 0, "a dry run sends nothing");
 });
 
 test("ctx.link: now() tries at once after a wake-up; quiet failures are no warnings; only connected written", async () => {

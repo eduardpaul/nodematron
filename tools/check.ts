@@ -66,7 +66,7 @@ function review(d: string): string[] {
           for (const m of line.matchAll(
             /\b(?:ctx|t)\.(?:call|get|watch|latest|until|state\$|event\$|state|fake)\(\s*"([^"]+)"\s+as\s+any/g,
           ))
-            if (known(m[1]))
+            if (known(m[1]!))
               out.push(
                 `${relative(REPO, f)}:${i + 1}: "${m[1]}" as any: the generated types know this id, the cast hides them`,
               );

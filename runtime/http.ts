@@ -6,6 +6,7 @@
 //
 // Services use it through ctx.http (so tests can answer instead of the network, and a dry run
 // sends nothing but GETs); the functions below are the real thing.
+import type { IncomingMessage } from "node:http";
 
 export class HttpError extends Error {
   status: number;
@@ -31,7 +32,7 @@ export type HttpRequest = {
   /** Raw body. */
   body?: string | Buffer | Uint8Array;
   /** Bearer token: Authorization: Bearer … */
-  bearer?: string;
+  bearer?: string | undefined;
   timeoutMs?: number;
   /** Cancels the request (the runtime gives each service's requests one, aborted when it stops). */
   signal?: AbortSignal;
@@ -172,7 +173,7 @@ export const network: HttpClient = {
             },
             ...(req.insecure ? { rejectUnauthorized: false } : {}),
           },
-          (res) => {
+          (res: IncomingMessage) => {
             if (req.as === "stream") {
               clearTimeout(timer);
               resolve({
@@ -193,7 +194,7 @@ export const network: HttpClient = {
                 raw: Buffer.concat(chunks),
               });
             });
-            res.on("error", (e) => {
+            res.on("error", (e: Error) => {
               clearTimeout(timer);
               reject(e);
             });
@@ -204,7 +205,7 @@ export const network: HttpClient = {
         const onAbort = () => r.destroy(cancelled());
         req.signal?.addEventListener("abort", onAbort, { once: true });
         r.on("close", () => req.signal?.removeEventListener("abort", onAbort));
-        r.on("error", (e) => {
+        r.on("error", (e: Error) => {
           clearTimeout(timer);
           reject(e);
         });

@@ -64,7 +64,7 @@ settings, packages, upgrades: [docs/getting-started.md](docs/getting-started.md)
 Linux or macOS; Docker only for the dev broker.
 
 ```sh
-npm run setup          # Bun 1.4.5 into .tools/, packages, services/ from starter/ if missing
+npm run setup          # Bun 1.5.0 into .tools/, packages, services/ from starter/ if missing
 npm test               # every test, in memory, fake clock
 npm run broker         # a throwaway MQTT broker on 127.0.0.1:18830
 npm run dev            # the runtime on services/, hot reload, studio at http://127.0.0.1:8780/studio/

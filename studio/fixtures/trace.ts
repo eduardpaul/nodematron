@@ -4,8 +4,8 @@ import { defineService } from "../../runtime/host.ts";
 const MAX = 5000;
 type Entry = {
   id: string;
-  cause?: string;
-  src?: string;
+  cause?: string | undefined;
+  src?: string | undefined;
   topic: string;
   at: number;
   payload: string;

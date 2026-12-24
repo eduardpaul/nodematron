@@ -19,7 +19,7 @@ Docker: `docker compose exec nodematron studio-url`.
 - **The map** merges the code's edges with each service's observed `$wiring`: solid lines were seen
   at run time, dashed ones exist only in the code.
 - **Saves** are refused if the file changed underneath (409), then type-checked against the
-  runtime's API and the generated types (TypeScript 7 native, ~0.2–0.3 s). A type error is shown on
+  runtime's API and the generated types (TypeScript's API, ~0.2–0.3 s). A type error is shown on
   its line with "Save anyway"; a good save is hot-reloaded and running ~0.4 s after the click.
 - **Structured edits** (title, doc, kind, a state or store default, the arguments of a call written
   in one handler) change only literals: the file must parse afterwards, the value must read back,

@@ -4,15 +4,15 @@
 // it is there already; for an editor on a folder of its own, see docs/getting-started.md.
 {
   "compilerOptions": {
-    "target": "es2023",
+    "target": "es2025",
     // imports the way Bun and Node run them: an npm package in CommonJS whose types say
     // `export default` (modbus-serial, many others) types as it runs
     "module": "preserve",
-    "moduleResolution": "bundler",
     "allowImportingTsExtensions": true,
     "noEmit": true,
     "strict": true,
     "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
     "noImplicitAny": false,
     "skipLibCheck": true,
     "types": ["node"]

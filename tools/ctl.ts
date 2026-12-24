@@ -84,7 +84,7 @@ export function parseWhen(text: string, now = Date.now(), after?: number): numbe
   const hm = /^([01]?\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/.exec(text);
   if (hm) {
     const d = new Date(now);
-    d.setHours(+hm[1], +hm[2], +(hm[3] ?? 0), 0);
+    d.setHours(+hm[1]!, +hm[2]!, +(hm[3] ?? 0), 0);
     const today = d.getTime();
     d.setDate(d.getDate() - 1); // the same time of day, also across a clock change
     const yesterday = d.getTime();
@@ -115,9 +115,9 @@ const pick = (v: any, path?: string) =>
 /** A command's or event's arguments: one JSON object, or k=v pairs (values parsed as JSON when they are). */
 export function parseArgs(words: string[]): any {
   if (!words.length) return {};
-  if (words.length === 1 && /^\s*[[{]/.test(words[0])) {
+  if (words.length === 1 && /^\s*[[{]/.test(words[0]!)) {
     try {
-      return JSON.parse(words[0]);
+      return JSON.parse(words[0]!);
     } catch (e: any) {
       throw new Usage(
         `arguments: ${e.message}. Give one JSON object ('{"minutes":5}') or k=v pairs (minutes=5)`,
@@ -178,10 +178,11 @@ export async function ctl(
     opt: Record<string, string> = {},
     words: string[] = [];
   for (let i = 0; i < argv.length; i++) {
-    if (["--all", "--retain", "--dry-run"].includes(argv[i])) flags.add(argv[i]);
-    else if (["--for", "--at", "--from", "--to", "--limit", "--only"].includes(argv[i]))
-      opt[argv[i]] = argv[++i] ?? "";
-    else words.push(argv[i]);
+    const word = argv[i]!;
+    if (["--all", "--retain", "--dry-run"].includes(word)) flags.add(word);
+    else if (["--for", "--at", "--from", "--to", "--limit", "--only"].includes(word))
+      opt[word] = argv[++i] ?? "";
+    else words.push(word);
   }
   const [cmd, a, b, ...rest] = words;
   const T = (id: string, x: string) => `${root}/${id}/${x}`;
@@ -239,9 +240,9 @@ export async function ctl(
     } else if (cmd === "describe" || cmd === "meta") {
       const m = await need(a);
       const [status, store, wiring] = [
-        await retained(T(a, "$status")),
-        await retained(T(a, "$store")),
-        await retained(T(a, "$wiring")),
+        await retained(T(a!, "$status")),
+        await retained(T(a!, "$store")),
+        await retained(T(a!, "$wiring")),
       ];
       out(
         `${m.id}  ${m.title !== m.id ? `«${m.title}»  ` : ""}${m.kind}, ${status ?? "no status"}, runtime ${m.runtime}${m.provides?.length ? `, provides ${m.provides.join(", ")}` : ""}`,
@@ -303,7 +304,7 @@ export async function ctl(
         );
     } else if (cmd === "state" || cmd === "store") {
       await need(a);
-      show(pick(await retained(T(a, cmd === "state" ? "state" : "$store")), b));
+      show(pick(await retained(T(a!, cmd === "state" ? "state" : "$store")), b));
     } else if (cmd === "timers") {
       if (a) await need(a);
       const stores = new Map<string, any>();
@@ -330,7 +331,7 @@ export async function ctl(
         );
       }
     } else if (cmd === "call") {
-      if (!b) throw new Usage(`ctl call <id> <command> [json | k=v …]`);
+      if (!a || !b) throw new Usage(`ctl call <id> <command> [json | k=v …]`);
       const r = await call(a, b, parseArgs(rest));
       show(r);
       return r?.ok ? 0 : 1;
@@ -414,7 +415,7 @@ export async function ctl(
       // so the runtime's id is found again by the time this watch saw it arrive.
       const outside: { at: number; topic: string }[] = [];
       const fromOutside = (c: string) => {
-        const at = parseInt(c.slice(4).split("-")[0], 36);
+        const at = parseInt(c.slice(4).split("-")[0]!, 36);
         let best: { at: number; topic: string } | undefined;
         for (const o of outside)
           if (Math.abs(o.at - at) < 1000 && (!best || Math.abs(o.at - at) < Math.abs(best.at - at)))
@@ -451,7 +452,7 @@ export async function ctl(
         if (forMs) setTimeout(r, forMs);
       });
     } else if (cmd === "emit") {
-      if (!b) throw new Usage(`ctl emit <id> <event> [json | k=v …]`);
+      if (!a || !b) throw new Usage(`ctl emit <id> <event> [json | k=v …]`);
       bus.publish(T(a, `event/${b}`), parseArgs(rest), { src: a, props: { "x-by": "ctl" } });
       await bus.sync();
     } else if (cmd === "pub") {
@@ -565,7 +566,7 @@ export async function ctl(
         const same = (x: any, y: any) => JSON.stringify(x) === JSON.stringify(y);
         let changed = 0;
         for (const id of ids) {
-          const want = backup.services[id],
+          const want = backup.services[id]!,
             have = now.get(id);
           const parts = (["state", "store"] as const).filter(
             (k) => want[k] !== undefined && !same(want[k], have?.[k]),

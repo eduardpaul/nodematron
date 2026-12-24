@@ -268,7 +268,7 @@ export class MemoryClient {
         null,
         this.will.topic,
         Buffer.isBuffer(this.will.payload) ? this.will.payload : Buffer.from(this.will.payload),
-        { retain: this.will.retain, qos: 1 },
+        { retain: !!this.will.retain, qos: 1 },
       );
   }
 }

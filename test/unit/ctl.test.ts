@@ -186,7 +186,9 @@ test("ctl forget: clears what a service that is gone left behind, never one that
 });
 
 test("ctl why --at and ctl trace: the causes of a state as it was, and a span of time from the durable trace", async () => {
-  const t = await harness({ at: "2026-12-08T21:00:00Z", env: { DATA_DIR: "/data" } });
+  // local time, as ctl prints it: in any time zone midnight passes while it is down, so that the
+  // trace's lines are yesterday's and say their date
+  const t = await harness({ at: "2026-12-08T22:00:00", env: { DATA_DIR: "/data" } });
   t.swap(journal, "files", memoryFiles());
   await t.start(trace);
   await t.start(garden);
@@ -209,9 +211,9 @@ test("ctl why --at and ctl trace: the causes of a state as it was, and a span of
   const span = await run(t, "trace", "garden", "--from", "3h");
   assert.equal(span.code, 0);
   const lines = span.out.split("\n").filter((l) => / garden\/(cmd|state|event)/.test(l));
-  assert.match(lines[0], /^2026-12-08 \d\d:00:00\.\d{3} {2}garden +garden\/state {2}\{"on":false/);
-  assert.match(lines[1], / - +garden\/cmd\/light {2}\{"on":true\}$/);
-  assert.match(lines[2], /garden +garden\/state {2}\{"on":true.*← garden\/cmd\/light$/);
+  assert.match(lines[0]!, /^2026-12-08 22:00:00\.\d{3} {2}garden +garden\/state {2}\{"on":false/);
+  assert.match(lines[1]!, / - +garden\/cmd\/light {2}\{"on":true\}$/);
+  assert.match(lines[2]!, /garden +garden\/state {2}\{"on":true.*← garden\/cmd\/light$/);
   assert.ok(lines.some((l) => /garden\/event\/switched/.test(l)));
   assert.match(
     (await run(t, "trace", "mqtt:home/garden/cmd/#", "--from", "3h", "--limit", "1")).out,
@@ -219,7 +221,7 @@ test("ctl why --at and ctl trace: the causes of a state as it was, and a span of
   );
   assert.match(
     (await run(t, "trace", "garden", "--from", "2026-12-01T10:00", "--to", "2026-12-01T11:00")).out,
-    /^nothing traced between 2026-12-01 \d\d:00:00 and 2026-12-01 \d\d:00:00$/,
+    /^nothing traced between 2026-12-01 10:00:00 and 2026-12-01 11:00:00$/,
   );
   const bad = await run(t, "trace", "garden", "--from", "yesterday-ish");
   assert.equal(bad.code, 2);
@@ -262,9 +264,9 @@ test("ctl backup and restore: state, settings and durable timers go to a file an
     assert.match(made.out, /house\.backup\.json: \d+ services, 1 timers, \d+ kB$/);
     assert.equal(statSync(file).mode & 0o077, 0, "settings and addresses: for its owner only");
     const backup: Backup = JSON.parse(readFileSync(file, "utf8"));
-    assert.deepEqual(backup.services.garden.state, { on: true, zones: { front: { level: 1 } } });
-    assert.equal(backup.services.garden.store.$settings.minutes, 5);
-    assert.ok(backup.services.garden.store.$timers.off.at > Date.now());
+    assert.deepEqual(backup.services.garden!.state, { on: true, zones: { front: { level: 1 } } });
+    assert.equal(backup.services.garden!.store.$settings.minutes, 5);
+    assert.ok(backup.services.garden!.store.$timers.off.at > Date.now());
     assert.deepEqual(JSON.parse((await run(t, "backup", "-")).out).services, backup.services);
     const nowhere = await run(t, "backup", join(dir, "no-such-dir", "x.backup.json"));
     assert.equal(nowhere.code, 2, "a file that cannot be written is said, not thrown");

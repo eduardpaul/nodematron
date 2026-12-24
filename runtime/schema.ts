@@ -45,14 +45,14 @@ export function validate(schema: Schema = {}, args: any, path = ""): string | nu
     const e = check(rest, args[k], path + k);
     if (e) return e;
   }
-  for (const k of Object.keys(schema)) {
+  for (const [k, spec] of Object.entries(schema)) {
     if (k === "*") continue;
     const v = args[k];
     if (v === undefined) {
-      if (schema[k].required) return `missing ${path}${k}`;
+      if (spec.required) return `missing ${path}${k}`;
       continue;
     }
-    const e = check(schema[k], v, path + k);
+    const e = check(spec, v, path + k);
     if (e) return e;
   }
   return null;
@@ -83,7 +83,7 @@ export function normalise(s: TypeSpec | undefined, v: any): any {
   if (s.type === "string" && typeof v === "string") {
     if (s.format === "time") {
       const m = TIME.exec(v.trim());
-      return m ? `${m[1].padStart(2, "0")}:${m[2]}` : v;
+      return m ? `${m[1]!.padStart(2, "0")}:${m[2]}` : v;
     }
     if (s.format === "url") return v.trim().replace(/\/+$/, "");
     return v;

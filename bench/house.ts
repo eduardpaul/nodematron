@@ -48,7 +48,7 @@ async function until(done: () => boolean, what: string) {
     await tick();
   }
 }
-const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
+const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)]!;
 const gc = () => (globalThis as any).Bun?.gc(true) ?? (globalThis as any).gc?.();
 
 const device = (i: number) =>
@@ -150,16 +150,16 @@ async function run(n: number) {
     turnsPerS: (M * (1 + A)) / (floodMs / 1000),
     reportMs: floodMs / M,
     cmdUs: (lat.reduce((s, x) => s + x, 0) / K) * 1000,
-    cmdP99Us: lat[Math.floor(K * 0.99)] * 1000,
+    cmdP99Us: lat[Math.floor(K * 0.99)]! * 1000,
     rssMB: mem.rss / 1048576,
     heapMB: mem.heapUsed / 1048576,
   };
 }
 
-const runs = [];
+const runs: Awaited<ReturnType<typeof run>>[] = [];
 for (let i = 0; i < RUNS; i++) runs.push(await run(i));
-const m = (k: keyof (typeof runs)[0]) => median(runs.map((r) => r[k]));
+const m = (k: keyof (typeof runs)[number]) => median(runs.map((r) => r[k]));
 console.log(
-  `${F.split("/").slice(-1)[0].padEnd(12)} ${(BROKER ? "mosquitto" : "in memory").padEnd(10)} ${(TRACE || "no trace").padEnd(10)} start ${m("startMs").toFixed(0).padStart(4)} ms | ${Math.round(m("turnsPerS")).toString().padStart(6)} turns/s, a report through the house ${m("reportMs").toFixed(2)} ms | command ${m("cmdUs").toFixed(0).padStart(4)} µs (p99 ${m("cmdP99Us").toFixed(0)}) | heap ${m("heapMB").toFixed(0)} MB, rss ${m("rssMB").toFixed(0)} MB`,
+  `${F.split("/").slice(-1)[0]!.padEnd(12)} ${(BROKER ? "mosquitto" : "in memory").padEnd(10)} ${(TRACE || "no trace").padEnd(10)} start ${m("startMs").toFixed(0).padStart(4)} ms | ${Math.round(m("turnsPerS")).toString().padStart(6)} turns/s, a report through the house ${m("reportMs").toFixed(2)} ms | command ${m("cmdUs").toFixed(0).padStart(4)} µs (p99 ${m("cmdP99Us").toFixed(0)}) | heap ${m("heapMB").toFixed(0)} MB, rss ${m("rssMB").toFixed(0)} MB`,
 );
 process.exit(0);

@@ -115,7 +115,7 @@ export async function mountStudio(opts: StudioOptions): Promise<Mount> {
   const token = opts.token ?? process.env.STUDIO_TOKEN ?? secret("STUDIO_TOKEN");
   const needToken = !!token || !isLoopback(bindHost);
   const tokenHash = token ? createHash("sha256").update(token).digest() : null;
-  // the analyzer (oxc-parser) is loaded when the studio is first used, not with the runtime
+  // the analyzer (and TypeScript) is loaded when the studio is first used, not with the runtime
   let rx: typeof import("./reflect.ts") | null = null;
   const reflectMod = async () => (rx ??= await import("./reflect.ts"));
 
@@ -172,7 +172,7 @@ export async function mountStudio(opts: StudioOptions): Promise<Mount> {
   const cache = new Map<string, { key: string; model: ServiceModel }>();
   async function analyze(abs: string, text?: string): Promise<ServiceModel> {
     const { reflect } = await reflectMod();
-    if (text !== undefined) return reflect(abs, text);
+    if (text !== undefined) return await reflect(abs, text);
     let st: Stats;
     try {
       st = statSync(abs);
@@ -182,8 +182,8 @@ export async function mountStudio(opts: StudioOptions): Promise<Mount> {
     const key = `${st.mtimeMs}:${st.size}`;
     const c = cache.get(abs);
     if (c?.key === key) return c.model;
-    const model = reflect(abs, readFileSync(abs, "utf8"));
-    cache.set(abs, { key, model });
+    const model = await reflect(abs, readFileSync(abs, "utf8"));
+    if (!model.unread) cache.set(abs, { key, model });
     return model;
   }
 
@@ -248,7 +248,7 @@ export async function mountStudio(opts: StudioOptions): Promise<Mount> {
     let m = /^reloaded (\S+) \((\d+) ms\)/.exec(e.text);
     if (m) {
       const file = [...host.byFile].find(([, id]) => id === m![1])?.[0];
-      return { file: file && relPath(file), id: m[1], ok: true, ms: +m[2], at: e.at };
+      return { file: file && relPath(file), id: m[1], ok: true, ms: +m[2]!, at: e.at };
     }
     m = /^reload (\S+) failed, the previous version keeps running: ([\s\S]*)$/.exec(e.text);
     if (m) return { file: m[1], ok: false, error: m[2], at: e.at };
@@ -269,7 +269,7 @@ export async function mountStudio(opts: StudioOptions): Promise<Mount> {
       const mid = id.split("/");
       if (!id || id.includes("$") || (mid.length > 1 && (mid[1] === "cmd" || mid[1] === "event")))
         continue;
-      if (m.payload !== null && m.payload !== "") out[s.replace("$", "")][id] = m.payload;
+      if (m.payload !== null && m.payload !== "") out[s.replace("$", "")]![id] = m.payload;
     }
     return {
       ...out,
@@ -556,8 +556,8 @@ export async function mountStudio(opts: StudioOptions): Promise<Mount> {
             e.helper && m.helpers[e.helper]
               ? e.when.filter(
                   (c) =>
-                    c.range[0] >= m.helpers[e.helper!].range[0] &&
-                    c.range[1] <= m.helpers[e.helper!].range[1],
+                    c.range[0] >= m.helpers[e.helper!]!.range[0] &&
+                    c.range[1] <= m.helpers[e.helper!]!.range[1],
                 )
               : e.when,
           helper: e.helper,
@@ -624,13 +624,24 @@ export async function mountStudio(opts: StudioOptions): Promise<Mount> {
     if (parse.length)
       return { ok: false, diagnostics: [], others: [], ms: 0, tool: "parser", parse };
     const tsconfig = join(dir, "tsconfig.json");
-    return {
-      ...(await typecheck(abs, text, {
+    try {
+      const checked = await typecheck(abs, text, {
         types: typesFile(dir),
         tsconfig: existsSync(tsconfig) ? tsconfig : undefined,
-      })),
-      parse,
-    };
+      });
+      return { ...checked, parse };
+    } catch (e: any) {
+      // the compiler crashed or took too long: said as an error, so "Save anyway" is still offered
+      const message = `could not be type-checked: ${e?.message || e}`;
+      return {
+        ok: false,
+        diagnostics: [{ line: 1, col: 1, code: 0, severity: "error", message }],
+        others: [],
+        ms: 0,
+        tool: "tsc",
+        parse,
+      };
+    }
   }
   function write(abs: string, text: string) {
     mkdirSync(dirname(abs), { recursive: true });
@@ -723,7 +734,7 @@ export async function mountStudio(opts: StudioOptions): Promise<Mount> {
       files[`file:///node_modules/rxjs/dist/types/${relative(rxBase, abs).split(sep).join("/")}`] =
         t;
       for (const m of t.matchAll(/from\s+['"](\.[^'"]+)['"]/g)) {
-        const p = resolve(dirname(abs), m[1]);
+        const p = resolve(dirname(abs), m[1]!);
         follow(existsSync(p + ".d.ts") ? p + ".d.ts" : join(p, "index.d.ts"));
       }
     };
@@ -788,7 +799,8 @@ export async function mountStudio(opts: StudioOptions): Promise<Mount> {
     };
     if (req.headers["if-none-match"] === etag) {
       res.writeHead(304, headers);
-      return res.end();
+      res.end();
+      return;
     }
     const wantsGz =
       /\bgzip\b/.test(String(req.headers["accept-encoding"] || "")) &&
@@ -801,7 +813,10 @@ export async function mountStudio(opts: StudioOptions): Promise<Mount> {
     }
     headers["content-length"] = String(statSync(file).size);
     res.writeHead(200, headers);
-    if (req.method === "HEAD") return res.end();
+    if (req.method === "HEAD") {
+      res.end();
+      return;
+    }
     await new Promise<void>((ok, fail) =>
       createReadStream(file).on("error", fail).on("end", ok).pipe(res),
     );
@@ -970,9 +985,9 @@ export async function mountStudio(opts: StudioOptions): Promise<Mount> {
             hash: hash(cur),
             text: cur,
           });
-        let r: ReturnType<typeof edit>;
+        let r: Awaited<ReturnType<typeof edit>>;
         try {
-          r = edit(abs, cur, input.edit as EditOp);
+          r = await edit(abs, cur, input.edit as EditOp);
         } catch (e: any) {
           if (e instanceof EditRefused) throw new HttpError(422, e.message, { refused: true });
           throw e;

@@ -1,6 +1,6 @@
 # Contributing
 
-1. `npm run setup` once (Bun 1.4.5 as `.tools/bun`, `node_modules/`, a `services/` from the starter).
+1. `npm run setup` once (Bun 1.5.0 as `.tools/bun`, `node_modules/`, a `services/` from the starter).
 2. Before a pull request: `npm run fix`, then `npm run check` (lint, types, tests). CI
    (`.github/workflows/ci.yml`) runs the same and builds the image. Reformatting is its own commit,
    listed in `.git-blame-ignore-revs`.

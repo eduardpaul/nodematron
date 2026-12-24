@@ -161,7 +161,7 @@ export async function prune(
   let bytes = all.reduce((n, h) => n + h.bytes, 0),
     removed = 0;
   while (all.length > 1) {
-    const h = all[0];
+    const h = all[0]!;
     const old = o.keepMs !== undefined && h.from + HOUR <= now - o.keepMs;
     const big = o.maxBytes !== undefined && bytes > o.maxBytes;
     if (!old && !big) break;

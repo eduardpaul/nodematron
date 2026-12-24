@@ -15,7 +15,7 @@ const HHMM = /^([01]?\d|2[0-3]):([0-5]\d)$/;
 export function minutes(hhmm: string): number {
   const m = HHMM.exec(String(hhmm).trim());
   if (!m) throw new Error(`not a time (HH:MM): ${hhmm}`);
-  return +m[1] * 60 + +m[2];
+  return +m[1]! * 60 + +m[2]!;
 }
 
 const two = (n: number) => String(n).padStart(2, "0");

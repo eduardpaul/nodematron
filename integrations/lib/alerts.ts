@@ -155,7 +155,7 @@ async function tellGroup(ctx: Ctx, alerts: Alerts, o: AlertOptions, how: "tell" 
       await ctx.notices.delete(old.notice.sent);
       delete old.notice;
     }
-    all[0].notice = { sent: { sent: sent.sent, failed: [] }, at: Date.now() };
+    all[0]!.notice = { sent: { sent: sent.sent, failed: [] }, at: Date.now() };
   } else delete old.notice.staleAt;
   const now = Date.now();
   for (const a of all) {
@@ -233,7 +233,7 @@ export async function clear(
       await tell(ctx, (o.over ?? over)(o.group.title), o);
       return true;
     }
-    if (a.notice) left[0].notice = a.notice;
+    if (a.notice) left[0]!.notice = a.notice;
     await update(ctx, alerts, o);
     return true;
   }

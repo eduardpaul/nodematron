@@ -1,7 +1,7 @@
 // Reflection: a service's source file -> a model of what it does, for the studio.
 //
-// The code stays the only source of truth. This reads it (oxc-parser: syntax only, a few ms per
-// file) into a model the editor draws over the code:
+// The code stays the only source of truth. This reads it (TypeScript's syntax tree, syntax.ts: a
+// few ms per file) into a model the editor draws over the code:
 //   declarations  id, title, state/store defaults (and whether each is a literal the studio may
 //                 edit in place), types, events, commands, timers, schedules, routes
 //   handlers      every entry point: setup's ctx.on / watch / react / every (also inside ifs,
@@ -17,7 +17,7 @@
 //
 // Adding a ctx method to the runtime: add one entry to CTX below. Detection, labels, graph edges
 // and the match with the observed $wiring all come from it.
-import { parseSync } from "oxc-parser";
+import { parse, type Syntax } from "./syntax.ts";
 
 export type Range = [number, number];
 export type Code = { code: string; range: Range };
@@ -68,9 +68,9 @@ export type Trigger = {
     | "callback";
   target: string;
   label: string;
-  dynamic?: string;
+  dynamic?: string | undefined;
   range?: Range;
-  wiring?: string;
+  wiring?: string | undefined;
   from?: string;
 };
 export type Fn = {
@@ -109,18 +109,18 @@ export type Handler = {
   range: Range;
   /** Conditions under which it is registered at all (an `if` or a loop in setup). */
   when: Cond[];
-  stream?: Stream;
-  comment?: string;
+  stream?: Stream | undefined;
+  comment?: string | undefined;
 };
 export type Decl = {
   code: Code;
   value?: any;
-  comment?: string;
+  comment?: string | undefined;
   prop?: Range;
   /** A plain literal written right there: edit.ts may replace `lit` (casts like `as X` stay). */
   editable: boolean;
-  lit?: Range;
-  why?: string;
+  lit?: Range | undefined;
+  why?: string | undefined;
 };
 export type Command = {
   doc?: string;
@@ -142,9 +142,9 @@ export type ServiceModel = {
   provides: string[];
   /** A service created by ctx.provide(): its id has {placeholders}. */
   template?: boolean;
-  parent?: string;
+  parent?: string | undefined;
   /** The file only re-exports a service written elsewhere (an integration): its module specifier. */
-  reexport?: string;
+  reexport?: string | undefined;
   fields: Record<string, Decl>;
   state: Record<string, Decl>;
   store: Record<string, Decl>;
@@ -154,7 +154,7 @@ export type ServiceModel = {
   timers: Record<string, Fn | null>;
   schedules: Record<string, { cron: string; doc?: string; label: string; run: Fn | null }>;
   routes: Record<string, Fn | null>;
-  streams: Record<string, { stream: Stream; code: Code; comment?: string }>;
+  streams: Record<string, { stream: Stream; code: Code; comment?: string | undefined }>;
   handlers: Handler[];
   helpers: Record<string, Code>;
   consts: Record<string, Decl>;
@@ -173,6 +173,8 @@ export type ServiceModel = {
   };
   warnings: Warning[];
   errors: string[];
+  /** The parser did not answer (its error is in `errors`): the same text may be read later. */
+  unread?: boolean;
   errorRanges: Range[];
 };
 
@@ -197,14 +199,14 @@ export type CtxMember = {
   describe?: (c: CtxCall) => {
     target: string;
     label?: string;
-    dynamic?: string;
-    fields?: string[];
+    dynamic?: string | undefined;
+    fields?: string[] | undefined;
     argsAt?: number;
     edge?: Edge | null;
     wiring?: string | null;
   };
 };
-const v0 = (e: Evald) => (e ? e.values[0] : null);
+const v0 = (e: Evald | undefined) => (e ? e.values[0] : null);
 const dyn = (c: CtxCall, i: number) =>
   c.vals[i] ? undefined : c.args[i] ? c.text(c.args[i]) : "(missing)";
 /** A topic as the runtime's $wiring names it: under the root without it, else mqtt:<topic>. */
@@ -280,7 +282,7 @@ export const CTX: Record<string, CtxMember> = {
     describe: (c) => {
       // `via: ["push"]`: that service, not any notifier
       const via = c.prop(c.args[1], "via");
-      const to = via?.exact && via.values.length === 1 ? via.values[0] : "notifier";
+      const to = (via?.exact && via.values.length === 1 && via.values[0]) || "notifier";
       return {
         target: to,
         label: `✉ notify ${c.args[0] ? short(c.text(c.args[0]), 40) : ""}${to !== "notifier" ? ` → ${to}` : ""}`,
@@ -311,7 +313,7 @@ export const CTX: Record<string, CtxMember> = {
     kind: "http",
     icon: "🌐",
     describe: (c) => {
-      const h = (c.vals[0] && hostOf(c.vals[0].values[0])) || DYNAMIC;
+      const h = (c.vals[0] && hostOf(c.vals[0].values[0]!)) || DYNAMIC;
       return {
         target: h,
         label: `🌐 HTTP ${h}`,
@@ -388,7 +390,7 @@ export const CTX: Record<string, CtxMember> = {
     kind: "ws",
     icon: "🔌",
     describe: (c) => {
-      const h = (c.vals[0] && hostOf(c.vals[0].values[0])) || DYNAMIC;
+      const h = (c.vals[0] && hostOf(c.vals[0].values[0]!)) || DYNAMIC;
       return {
         target: h,
         label: `🔌 WebSocket ${h}`,
@@ -525,10 +527,11 @@ export function describeCron(cron: string): string {
     "@yearly": "every 1 January",
     "@annually": "every 1 January",
   };
-  if (named[cron.trim()]) return named[cron.trim()];
+  const shorthand = named[cron.trim()];
+  if (shorthand) return shorthand;
   const f = cron.trim().split(/\s+/);
   if (f.length !== 5) return `cron ${cron}`;
-  const [mi, h, dom, mon, dow] = f;
+  const [mi, h, dom, mon, dow] = f as [string, string, string, string, string];
   const num = (x: string) => /^\d+$/.test(x);
   const hm = () => `${h.padStart(2, "0")}:${mi.padStart(2, "0")}`;
   const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -591,22 +594,25 @@ type W = {
 
 const NOPE = Symbol("nope");
 
-export function reflect(file: string, src: string): ServiceModel {
+/** The model of a file's text. Only the parsing waits (syntax.ts). Never rejects: when the parser
+ * fails, its error is the model's, so that one file does not take the others with it. */
+export async function reflect(file: string, src: string): Promise<ServiceModel> {
   const m = emptyModel(file);
-  let r: any;
+  let syntax: Syntax;
   try {
-    r = parseSync(file, src, { lang: "ts" });
+    syntax = await parse(src);
   } catch (e: any) {
-    m.errors.push(`parser: ${e?.message || e}`);
+    m.errors.push(`parser: ${String(e?.message || e).split("\n")[0]}`);
+    m.errorRanges.push([0, 0]);
+    m.unread = true;
     return m;
   }
-  for (const e of r.errors || []) {
+  for (const e of syntax.errors) {
     m.errors.push(e.message);
-    const l = e.labels?.[0];
-    m.errorRanges.push(l ? [l.start, l.end] : [0, 0]);
+    m.errorRanges.push([e.start, e.end]);
   }
   try {
-    analyze(m, src, r);
+    analyze(m, src, syntax);
   } catch (e: any) {
     m.errors.push(`studio: could not analyse this file (${e?.message || e})`);
     m.errorRanges.push([0, 0]);
@@ -640,7 +646,7 @@ function emptyModel(file: string): ServiceModel {
   };
 }
 
-function analyze(m: ServiceModel, src: string, r: any) {
+function analyze(m: ServiceModel, src: string, { body }: Syntax) {
   const text = (n: any) => (n ? src.slice(n.start, n.end) : "");
   const code = (n: any): Code => ({ code: text(n), range: [n.start, n.end] });
   const warn = (message: string, n: any, severity: Warning["severity"] = "warning") => {
@@ -648,17 +654,16 @@ function analyze(m: ServiceModel, src: string, r: any) {
     if (!m.warnings.some((w) => w.message === message && w.range[0] === range[0]))
       m.warnings.push({ message, range, severity });
   };
+  // the comments between the code before and this; one that ends the line of that code is about it
   const comment = (n: any) => {
-    const cs = (r.comments || []).filter(
-      (c: any) => c.end <= n.start && !src.slice(c.end, n.start).trim(),
+    const gap = src.slice(n.pos, n.start);
+    const line = n.pos ? gap.indexOf("\n") : -1;
+    return (
+      [...gap.matchAll(/\/\*([\s\S]*?)\*\/|\/\/(.*)/g)]
+        .filter((c) => c.index > line)
+        .map(([, block, rest]) => (block ?? rest ?? "").replace(/^\*+/, "").trim())
+        .join(" ") || undefined
     );
-    if (!cs.length) return undefined;
-    let i = cs.length - 1;
-    while (i > 0 && !src.slice(cs[i - 1].end, cs[i].start).trim()) i--;
-    return cs
-      .slice(i)
-      .map((c: any) => c.value.replace(/^\*+/, "").trim())
-      .join(" ");
   };
   const unwrap = (n: any): any =>
     n &&
@@ -667,7 +672,6 @@ function analyze(m: ServiceModel, src: string, r: any) {
       "TSSatisfiesExpression",
       "ParenthesizedExpression",
       "TSNonNullExpression",
-      "ChainExpression",
       "TSTypeAssertion",
     ].includes(n.type)
       ? unwrap(n.expression)
@@ -692,7 +696,7 @@ function analyze(m: ServiceModel, src: string, r: any) {
   const fnNodes = new Map<string, any>();
   const constInit = new Map<string, any>();
   const topDecls: any[] = [];
-  for (const st of r.program.body as any[]) {
+  for (const st of body) {
     if (st.type === "ImportDeclaration")
       m.imports.push({
         from: st.source.value,
@@ -999,14 +1003,14 @@ function analyze(m: ServiceModel, src: string, r: any) {
     const t = unwrap(test);
     let label = negate ? negText(test) : text(t);
     // a bare local flag: show what it means
-    const flag = /^!?([\w$]+)$/.exec(label);
+    const flag = /^!?([\w$]+)$/.exec(label)?.[1];
     if (
       flag &&
-      sc.locals.has(flag[1]) &&
-      text(sc.locals.get(flag[1])).length <= 40 &&
-      !/=>|function/.test(text(sc.locals.get(flag[1])))
+      sc.locals.has(flag) &&
+      text(sc.locals.get(flag)).length <= 40 &&
+      !/=>|function/.test(text(sc.locals.get(flag)))
     )
-      label = `${label} (${flag[1]} = ${text(sc.locals.get(flag[1]))})`;
+      label = `${label} (${flag} = ${text(sc.locals.get(flag))})`;
     return { kind, text: text(test), label: pretty(label, sc), range: [test.start, test.end] };
   };
   const loopCond = (n: any, label: string, sc: Scope): Cond => ({
@@ -1078,7 +1082,7 @@ function analyze(m: ServiceModel, src: string, r: any) {
               const g = unwrap(init.type === "AwaitExpression" ? init.argument : init);
               if (g?.type === "CallExpression" && ctxPath(g.callee, sc) === "get") {
                 const t = evalStrs(g.arguments[0], sc);
-                if (t) sc.gets.set(d.id.name, t.values[0]);
+                if (t) sc.gets.set(d.id.name, t.values[0]!);
               }
             } else for (const name of paramNames(d.id)) sc.locals.delete(name);
             expr(d.init, conds, sc, w);
@@ -1224,8 +1228,7 @@ function analyze(m: ServiceModel, src: string, r: any) {
   };
   const expr = (n0: any, conds: Cond[], sc: Scope, w: W): void => {
     if (!n0) return;
-    const n =
-      n0.type === "ChainExpression" || n0.type === "ParenthesizedExpression" ? unwrap(n0) : n0;
+    const n = n0.type === "ParenthesizedExpression" ? unwrap(n0) : n0;
     switch (n.type) {
       case "CallExpression":
         call(n, conds, sc, w);
@@ -1384,8 +1387,8 @@ function analyze(m: ServiceModel, src: string, r: any) {
     if (p) {
       const entry = CTX[p];
       if (!entry) {
-        const head = p.split(".")[0];
-        if (!(head in CTX) || CTX[head].role !== "info")
+        const head = p.split(".")[0]!;
+        if (CTX[head]?.role !== "info")
           warn(
             `ctx.${p} is not known to the studio: add it to CTX in studio/reflect.ts so it is drawn`,
             n,
@@ -1597,7 +1600,7 @@ function analyze(m: ServiceModel, src: string, r: any) {
       return;
     }
     let i = 0;
-    while (i < old.when.length && i < e.when.length && old.when[i].label === e.when[i].label) i++;
+    while (i < old.when.length && i < e.when.length && old.when[i]!.label === e.when[i]!.label) i++;
     if (i < old.when.length) old.when = old.when.slice(0, i);
   };
   const helperCache = new Map<string, { effects: Effect[]; reads: string[] }>();
@@ -1778,7 +1781,7 @@ function analyze(m: ServiceModel, src: string, r: any) {
           range,
         };
       }
-      const ev = /^(.+)\/event\/([^/]+)$/.exec(v);
+      const ev = /^(.+)\/event\/([^/]+)$/.exec(v) as [string, string, string] | null;
       if (ev)
         return {
           kind: "event",
@@ -1788,7 +1791,7 @@ function analyze(m: ServiceModel, src: string, r: any) {
           from: ev[1],
           range,
         };
-      const st = /^(.+)\/state$/.exec(v);
+      const st = /^(.+)\/state$/.exec(v) as [string, string] | null;
       if (st)
         return {
           kind: st[1].includes("+") ? "states" : "state",
@@ -1953,7 +1956,7 @@ function analyze(m: ServiceModel, src: string, r: any) {
     if (s.kind === "combine") for (const i of s.inputs) sourcesOf(i, acc, seen);
     if (s.kind === "ref" && curOwner.streams[s.name] && !seen.has(s.name)) {
       seen.add(s.name);
-      sourcesOf(curOwner.streams[s.name].stream, acc, seen);
+      sourcesOf(curOwner.streams[s.name]!.stream, acc, seen);
     }
     if (s.kind === "code")
       acc.push({
@@ -1987,7 +1990,7 @@ function analyze(m: ServiceModel, src: string, r: any) {
   const streamOps = (s: Stream, conds: Cond[], sc: Scope, w: W, seen = new Set<string>()) => {
     if (s.kind === "ref" && curOwner.streams[s.name] && !seen.has(s.name)) {
       seen.add(s.name);
-      streamOps(curOwner.streams[s.name].stream, conds, sc, w, seen);
+      streamOps(curOwner.streams[s.name]!.stream, conds, sc, w, seen);
     }
     if (s.kind === "pipe") {
       streamOps(s.base, conds, sc, w, seen);
@@ -2013,7 +2016,7 @@ function analyze(m: ServiceModel, src: string, r: any) {
         if (typeof n.type === "string") nodeIndex.set(`${n.start}:${n.end}`, n);
         for (const k in n) if (k !== "start" && k !== "end") idx(n[k]);
       };
-      idx(r.program);
+      idx(body);
     }
     return nodeIndex.get(`${range[0]}:${range[1]}`);
   };
@@ -2106,7 +2109,8 @@ function analyze(m: ServiceModel, src: string, r: any) {
     for (const p of o.properties) {
       if (p.type === "Property") {
         const k = keyOf(p);
-        if (k !== undefined) out.push([k, p, conds]);
+        // no value: a method still being typed (`run(ctx)`, no body yet)
+        if (k !== undefined && p.value) out.push([k, p, conds]);
         continue;
       }
       if (p.type !== "SpreadElement") continue;
@@ -2182,7 +2186,7 @@ function analyze(m: ServiceModel, src: string, r: any) {
     for (const [k, p] of all)
       if (k === "id") {
         const v = evalStrs(p.value, sc0);
-        model.id = v ? v.values[0] : DYNAMIC;
+        model.id = v0(v) ?? DYNAMIC;
         model.fields.id = {
           code: code(p.value),
           value: model.id,
@@ -2375,7 +2379,7 @@ function analyze(m: ServiceModel, src: string, r: any) {
   }
 
   let spec: any;
-  for (const st of r.program.body as any[]) {
+  for (const st of body) {
     if (st.type !== "ExportDefaultDeclaration") continue;
     const d = unwrap(st.declaration);
     if (
@@ -2389,7 +2393,7 @@ function analyze(m: ServiceModel, src: string, r: any) {
   }
   // `export { default } from "nodematron/integrations/sun.ts"` (or "../integrations/sun.ts"): this
   // file runs a service written elsewhere
-  const re = (r.program.body as any[]).find(
+  const re = body.find(
     (st) =>
       st.type === "ExportNamedDeclaration" &&
       st.source &&
@@ -2456,7 +2460,7 @@ function analyze(m: ServiceModel, src: string, r: any) {
     }
     for (const k in n) if (k !== "start" && k !== "end") sweep(n[k]);
   };
-  sweep(r.program);
+  sweep(body);
 
   function isMutated(name: string) {
     let hit = false;
@@ -2493,7 +2497,7 @@ function analyze(m: ServiceModel, src: string, r: any) {
         hit = true;
       for (const k in n) if (k !== "start" && k !== "end") visit(n[k]);
     };
-    visit(r.program);
+    visit(body);
     return hit;
   }
   function isAssigned(name: string) {
@@ -2508,7 +2512,7 @@ function analyze(m: ServiceModel, src: string, r: any) {
         hit = true;
       for (const k in n) if (k !== "start" && k !== "end") visit(n[k]);
     };
-    visit(r.program);
+    visit(body);
     return hit || isMutated(name);
   }
   function rootName(n: any): string | undefined {
@@ -2527,8 +2531,8 @@ export type GraphEdge = {
   to: string;
   how: string;
   owner: string;
-  wiring?: string;
-  dynamic?: string;
+  wiring?: string | undefined;
+  dynamic?: string | undefined;
   kind: "in" | "out";
 };
 export function edges(models: ServiceModel[]): GraphEdge[] {

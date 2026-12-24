@@ -263,9 +263,19 @@ test("WATCH=check: a file that does not type-check is not loaded, the running ve
     const r = await t.host.reloadFile(join(dir, "plain.ts"));
     assert.equal(r.ok, false);
     assert.equal(r.error, "type errors");
-    assert.match(r.diagnostics![0].message, /nope/);
+    assert.match(r.diagnostics![0]!.message, /nope/);
     assert.equal(t.instance("plain"), before);
     assert.equal(t.retained("home/$runtime/test/reload").ok, false);
+    // the compiler itself fails: the same, with the reason, and the next save is checked again
+    t.host.checkBeforeLoad = async () => {
+      throw new Error("typecheck took more than 30 s");
+    };
+    const failed = await t.host.reloadFile(join(dir, "plain.ts"));
+    assert.equal(failed.ok, false);
+    assert.match(failed.error!, /could not be type-checked: typecheck took more than 30 s/);
+    assert.equal(t.instance("plain"), before);
+    t.host.checkBeforeLoad = async () => null;
+    assert.equal((await t.host.reloadFile(join(dir, "plain.ts"))).ok, true);
   } finally {
     done();
   }

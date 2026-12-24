@@ -24,7 +24,7 @@ const isBun = !!(globalThis as any).Bun;
 
 // ---------------------------------------------------------------- the analyzer on the fixtures
 let t = performance.now();
-const models = loadAll("studio/fixtures");
+const models = await loadAll("studio/fixtures");
 check(
   "every fixture reads without errors",
   models.every((m) => !m.errors.length),
@@ -43,7 +43,7 @@ const rule: Rule = {
     then: [{ call: "device/garden-light", command: "set", args: { state: "OFF" } }],
   },
 };
-const gm = reflect("jardin-timbre.ts", ruleToCode(rule));
+const gm = await reflect("jardin-timbre.ts", ruleToCode(rule));
 check(
   "a rule becomes a service that reads back as the rule",
   !gm.errors.length &&
@@ -124,7 +124,7 @@ const api = async (method: string, path: string, body?: any) => {
   const r = await fetch(`${BASE}/api/${path}`, {
     method,
     headers: { "x-studio": "1", ...(body ? { "content-type": "application/json" } : {}) },
-    body: body ? JSON.stringify(body) : undefined,
+    ...(body ? { body: JSON.stringify(body) } : {}),
   });
   return { status: r.status, body: (await r.json().catch(() => null)) as any };
 };

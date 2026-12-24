@@ -40,11 +40,18 @@ export type Msg = {
   payload: any;
   text: string;
   retain: boolean;
-  props: Props;
+  /** The message's user properties. A foreign message, which has none, is given an id. */
+  props: Props & { "x-id": string };
   packet: any;
 };
 /** What caused the code that runs now; chain: services waiting, in a call, for this turn's answer. */
-export type Cause = { id: string; src?: string; chain?: string[]; by?: string; via?: string };
+export type Cause = {
+  id: string;
+  src?: string | undefined;
+  chain?: string[];
+  by?: string;
+  via?: string;
+};
 type Handler = { filter: string; fn: (m: Msg) => void };
 
 export const causeStore = new AsyncLocalStorage<Cause>();
@@ -70,11 +77,13 @@ const log = logger("bus");
 /** A connection holding a last will (Bus.will). */
 export type WillHolder = { end(): void; kill(): void };
 
-export type BrokerLogin = { username?: string; password?: string };
+export type BrokerLogin = { username?: string; password?: string | undefined };
 export function brokerLogin(env: Record<string, string | undefined> = process.env): BrokerLogin {
   const username = env.BROKER_USERNAME?.trim();
   return username ? { username, password: secret("BROKER_PASSWORD", env) } : {};
 }
+const mqttLogin = ({ username, password }: BrokerLogin) =>
+  username ? { username, ...(password !== undefined ? { password } : {}) } : {};
 /** The URL without its password, for logs. */
 export const redact = (url: string) => url.replace(/\/\/([^:@/]*):[^@/]*@/, "//$1:***@");
 
@@ -133,13 +142,18 @@ export class Bus {
     b.login = login;
     b.clientId = opts.clientId || `${name}-${randomUUID().slice(0, 8)}`;
     b.replyTopic = `${root}/$reply/${b.clientId}`;
-    const willOpt = will
-      ? { topic: will.topic, payload: Buffer.from(will.payload), retain: true, qos: 1 as const }
-      : undefined;
+    const lastWill = will && {
+      will: {
+        topic: will.topic,
+        payload: Buffer.from(will.payload),
+        retain: true,
+        qos: 1 as const,
+      },
+    };
     if (url.startsWith("memory://")) {
       b.client = MemoryBroker.get(url.slice("memory://".length)).connect({
         clientId: b.clientId,
-        will: willOpt,
+        ...lastWill,
       });
     } else {
       b.client = mqtt.connect(url, {
@@ -148,8 +162,8 @@ export class Bus {
         clean: true,
         reconnectPeriod: 1000,
         connectTimeout: 5000,
-        will: willOpt,
-        ...(login.username ? { username: login.username, password: login.password } : {}),
+        ...lastWill,
+        ...mqttLogin(login),
       });
     }
     // An 'error' with no listener would be thrown by the EventEmitter and kill the process.
@@ -205,19 +219,27 @@ export class Bus {
     const up = packet.properties?.userProperties || {};
     const props: Props = {};
     for (const k of Object.keys(up)) props[k] = Array.isArray(up[k]) ? up[k][0] : up[k];
-    const m: Msg = { topic, payload, text, retain: !!packet.retain, props, packet };
-    if (!props["x-id"]) {
+    let id = props["x-id"];
+    if (!id) {
       // Foreign message (no x-id): its copies (one per matching subscription) arrive back to
       // back; give them the same id so the trace can follow it.
       const key = `${topic}\0${text}`,
         now = Date.now();
       if (this.lastExt && this.lastExt.key === key && now - this.lastExt.at < 100)
-        props["x-id"] = this.lastExt.id;
+        id = this.lastExt.id;
       else {
-        props["x-id"] = `ext-${newId()}`;
-        this.lastExt = { key, at: now, id: props["x-id"] };
+        id = `ext-${newId()}`;
+        this.lastExt = { key, at: now, id };
       }
     }
+    const m: Msg = {
+      topic,
+      payload,
+      text,
+      retain: !!packet.retain,
+      props: Object.assign(props, { "x-id": id }),
+      packet,
+    };
     if (topic === this.replyTopic) {
       const corr = packet.properties?.correlationData?.toString();
       const done = corr && this.pending.get(corr);
@@ -232,7 +254,7 @@ export class Bus {
       else this.retained.set(topic, m);
     }
     const cause: Cause = {
-      id: props["x-id"],
+      id,
       src: props["x-src"],
       ...(props["x-chain"] ? { chain: props["x-chain"].split(",") } : {}),
       ...(props["x-by"] ? { by: props["x-by"] } : {}),
@@ -353,7 +375,13 @@ export class Bus {
   publish(
     topic: string,
     payload: any,
-    opts: { retain?: boolean; qos?: 0 | 1; src?: string; props?: Props; extra?: any } = {},
+    opts: {
+      retain?: boolean;
+      qos?: 0 | 1;
+      src?: string | undefined;
+      props?: Props | undefined;
+      extra?: any;
+    } = {},
   ): string {
     const id = newId();
     const cause = causeStore.getStore();
@@ -441,9 +469,7 @@ export class Bus {
         connectTimeout: 5000,
         keepalive: 30,
         will,
-        ...(this.login.username
-          ? { username: this.login.username, password: this.login.password }
-          : {}),
+        ...mqttLogin(this.login),
       });
       client.on("error", () => {}); // the main connection says what is wrong with the broker
     }

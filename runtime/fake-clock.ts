@@ -26,7 +26,7 @@ type T = {
   at: number;
   fn: (...a: any[]) => any;
   args: any[];
-  every?: number;
+  every?: number | undefined;
   cause: any;
 };
 
@@ -57,7 +57,7 @@ export function parseDuration(d: number | string): number {
   const m = /^(\d+(?:\.\d+)?)\s*(ms|s|m|min|h|d)$/.exec(d.trim());
   if (!m)
     throw new Error(`duration "${d}": use a number of ms or e.g. "500ms", "30s", "5m", "2h", "1d"`);
-  return +m[1] * { ms: 1, s: 1000, m: 60e3, min: 60e3, h: 3600e3, d: 86400e3 }[m[2] as "ms"];
+  return +m[1]! * { ms: 1, s: 1000, m: 60e3, min: 60e3, h: 3600e3, d: 86400e3 }[m[2] as "ms"];
 }
 
 export class FakeClock {
@@ -107,7 +107,7 @@ export class FakeClock {
         if (a.length === 0) super(self.now);
         else super(...(a as [any]));
       }
-      static now() {
+      static override now() {
         return self.now;
       }
     }

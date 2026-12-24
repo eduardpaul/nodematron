@@ -147,7 +147,7 @@ test("the studio lists the services with their files, status and the graph of th
     );
     const page = await w.req("GET", "/studio/");
     assert.equal(page.status, 200);
-    assert.match(page.headers["content-security-policy"], /default-src 'self'/);
+    assert.match(page.headers["content-security-policy"]!, /default-src 'self'/);
     assert.match(page.text, /vs\/loader\.js/);
     assert.equal((await w.req("GET", "/studio")).status, 302);
   } finally {
@@ -267,7 +267,7 @@ test("live data: a snapshot first, then changes as they happen", async () => {
       until: (s) => s.includes("event: hello"),
     });
     assert.equal(hello.headers["content-type"], "text/event-stream; charset=utf-8");
-    const snap = JSON.parse(/event: hello\ndata: (.*)\n/.exec(hello.text)![1]);
+    const snap = JSON.parse(/event: hello\ndata: (.*)\n/.exec(hello.text)![1]!);
     assert.equal(snap.status.patterns, "online");
     assert.deepEqual(snap.state.sun, { dark: true });
     assert.equal(snap.store.patterns.seconds, 120);
@@ -407,7 +407,7 @@ test("on a network address the studio needs a token, and stays locked without on
     const login = await w.req("GET", "/studio/?token=s3cret-token", { headers: h });
     assert.equal(login.status, 302);
     assert.match(
-      login.headers["set-cookie"],
+      login.headers["set-cookie"]!,
       /^studio_token=s3cret-token; Path=\/studio\/; HttpOnly; SameSite=Strict/,
     );
     assert.equal(login.headers.location, "/studio/", "the token leaves the address bar");

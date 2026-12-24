@@ -203,9 +203,9 @@ async function flush(ctx: C): Promise<number> {
   let done = 0;
   try {
     while (done < batch.length) {
-      const hour = Math.floor(batch[done].at / HOUR);
+      const hour = Math.floor(batch[done]!.at / HOUR);
       let end = done + 1;
-      while (end < batch.length && Math.floor(batch[end].at / HOUR) === hour) end++;
+      while (end < batch.length && Math.floor(batch[end]!.at / HOUR) === hour) end++;
       await append(dir, batch.slice(done, end));
       done = end;
     }

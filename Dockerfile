@@ -11,8 +11,8 @@
 #     registry links the image to its repository)
 #
 # Nothing here is specific to an architecture: packages with native code are installed for the
-# platform being built (oxc-parser and TypeScript 7 pick their binary from optionalDependencies).
-ARG BUN_VERSION=1.4.5
+# platform being built (TypeScript picks its binary from optionalDependencies).
+ARG BUN_VERSION=1.5.0
 
 # ---- packages the runtime needs (package.json "dependencies": mqtt, rxjs). Your services' own
 # packages are not here: they are installed from services/package.json when the container starts.
@@ -25,13 +25,13 @@ RUN bun install --frozen-lockfile --production --ignore-scripts --omit=optional 
  && find node_modules -name "*.map" -type f -delete \
  && ln -s .. node_modules/nodematron
 
-# ---- and the studio's (devDependencies): Monaco (only its min/ build is served), oxc-parser
-# (reading the services' code), TypeScript 7 native (checking a file before it is saved).
+# ---- and the studio's (devDependencies): Monaco (only its min/ build is served) and TypeScript
+# (reading the services' code, checking a file before it is saved).
 FROM oven/bun:${BUN_VERSION}-alpine AS studio-deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN bun install --frozen-lockfile --ignore-scripts \
- && rm -rf node_modules/typescript5 node_modules/@biomejs node_modules/monaco-editor/esm node_modules/monaco-editor/dev \
+ && rm -rf node_modules/@biomejs node_modules/monaco-editor/esm node_modules/monaco-editor/dev \
            node_modules/monaco-editor/min-maps \
  && find node_modules -name "*.map" -type f -delete \
  && ln -s .. node_modules/nodematron

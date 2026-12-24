@@ -98,7 +98,7 @@ export function blob(
   path: string,
 ): { status: number; body: any; headers: Record<string, string> } {
   const m = /^\/_blob\/([0-9a-f]{16,64})(\/[^/]*)?$/.exec(path);
-  const b = m ? host.blobs.get(m[1]) : null;
+  const b = m ? host.blobs.get(m[1]!) : null;
   if (!b) return { status: 404, body: { error: "no such file (or it expired)" }, headers: {} };
   return {
     status: 200,

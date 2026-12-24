@@ -302,7 +302,7 @@ export class Instance {
   }
 
   private async watch(name: string) {
-    const w = this.spec.watchdogs![name],
+    const w = this.spec.watchdogs![name]!,
       d = this.dogs.get(name)!;
     if (this.stopped || !this.started) return;
     const now = Date.now();
@@ -352,7 +352,7 @@ export class Instance {
   }
 
   private trip(name: string, reason: string) {
-    const w = this.spec.watchdogs![name],
+    const w = this.spec.watchdogs![name]!,
       d = this.dogs.get(name)!;
     const rec = this.store.$watchdogs[name] || { restarts: 0, lastRestart: null, lastReason: null };
     const now = Date.now(),
@@ -845,7 +845,7 @@ export class Instance {
   async dropChild(id: string, o: { keepAdvertised?: boolean } = {}) {
     const i = this.children.findIndex((c) => c.id === id);
     if (i >= 0) {
-      const [child] = this.children.splice(i, 1);
+      const child = this.children.splice(i, 1)[0]!;
       await child.stop();
       if (this.host.instances.get(id) === child) this.host.instances.delete(id);
       if (o.keepAdvertised) return; // started again at once
@@ -968,9 +968,9 @@ export class Instance {
 
   async command(m: Msg, name: string, corr?: string) {
     const body = await this.runCommand(name, m.payload || {}, {
-      by: m.props["x-by"],
-      via: m.props["x-via"],
-      from: m.props["x-src"],
+      ...(m.props["x-by"] ? { by: m.props["x-by"] } : {}),
+      ...(m.props["x-via"] ? { via: m.props["x-via"] } : {}),
+      ...(m.props["x-src"] ? { from: m.props["x-src"] } : {}),
     });
     if (corr) this.seen.set(corr, body);
     this.bus.reply(m, body, this.id);
@@ -1146,7 +1146,7 @@ export class Instance {
   }
 
   private armSchedule(name: string) {
-    const s = this.spec.schedules![name];
+    const s = this.spec.schedules![name]!;
     const at = nextCron(s.cron, Date.now());
     this.store.$timers["@" + name] = { at, data: { cron: s.cron } };
     this.dirtyStore = true;

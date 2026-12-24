@@ -27,7 +27,7 @@ function usage(id: string, name: string, c: any) {
 }
 
 async function answer(ctx: Ctx, text: string): Promise<{ text: string; buttons?: any[] }> {
-  const [head, ...rest] = text.trim().split(/\s+/);
+  const [head = "", ...rest] = text.trim().split(/\s+/);
   const services = ctx.services();
   if (head === "/help" || head === "/start") {
     const lines = services
@@ -50,7 +50,7 @@ async function answer(ctx: Ctx, text: string): Promise<{ text: string; buttons?:
       buttons,
     };
   }
-  const [cmd, ...argv] = rest;
+  const [cmd = "", ...argv] = rest;
   const c = meta.commands[cmd];
   if (!c)
     return {

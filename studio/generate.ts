@@ -37,8 +37,7 @@ export function templateCode(id: string, title: string): string {
 }
 
 export type Action =
-  | { call: string; command: string; args?: Record<string, any> }
-  | { notify: string };
+  { call: string; command: string; args?: Record<string, any> } | { notify: string };
 export type Rule = {
   id: string;
   title: string;

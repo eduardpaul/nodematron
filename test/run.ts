@@ -103,7 +103,7 @@ if (args.includes("--watch")) {
   let selected = paths.length ? paths : files,
     name: string | undefined;
   if (!paths.length && words[0]) {
-    const inFiles = files.filter((f) => relative(root, f).includes(words[0]));
+    const inFiles = files.filter((f) => relative(root, f).includes(words[0]!));
     if (inFiles.length) {
       selected = inFiles;
       name = words[1];

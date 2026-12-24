@@ -15,14 +15,7 @@
  * - `idle`: the service is idle (its required settings or secrets are missing);
  * - `failed`: the command ran and threw (a service may throw its own code, e.g. "busy"). */
 export type CallErrorCode =
-  | "timeout"
-  | "not_running"
-  | "stopped"
-  | "unknown"
-  | "invalid"
-  | "idle"
-  | "failed"
-  | (string & {});
+  "timeout" | "not_running" | "stopped" | "unknown" | "invalid" | "idle" | "failed" | (string & {});
 
 export class CallError extends Error {
   readonly service: string;

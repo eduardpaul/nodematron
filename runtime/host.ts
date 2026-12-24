@@ -298,7 +298,7 @@ export type NotifyOptions = {
   /** Who is told: "owner", "house" (the default of the notifier), or a chat id. */
   to?: string | number;
   /** Which notifiers (service ids; default: every service that provides "notifier"). */
-  via?: string[];
+  via?: string[] | undefined;
   /** What only one notifier takes, by its service id: merged over the rest for that one alone
    * (`per: { push: { kind: "alarm", open: "/camera" } }`), so one call still reaches them all. */
   per?: Record<string, Record<string, any>>;
@@ -517,8 +517,7 @@ export type RouteSpec<Cx = any> = {
   run: (ctx: Cx, req: HttpIn) => HttpOut | Promise<HttpOut>;
 };
 export type RouteDef<Cx = any> =
-  | ((ctx: Cx, req: HttpIn) => HttpOut | Promise<HttpOut>)
-  | RouteSpec<Cx>;
+  ((ctx: Cx, req: HttpIn) => HttpOut | Promise<HttpOut>) | RouteSpec<Cx>;
 
 /** What a service needs to work: without them it stays idle (no setup, timers or routes), sets
  * state.error, says why once, and refuses its commands (all but `settings`) with the reason. */
@@ -755,7 +754,7 @@ export const isServiceFile = (name: string) =>
  * package.json, lockfiles and tsconfig.json. */
 export function watchAction(dir: string, file: string): "reload" | "helper" | "ignore" {
   const rel = relative(resolve(dir), resolve(file)).split(sep);
-  const base = rel[rel.length - 1];
+  const base = rel[rel.length - 1]!;
   if (rel[0] === ".." || rel.some((p) => p.startsWith(".") || p === "node_modules"))
     return "ignore";
   // scripts run by hand (a pairing tool): not loaded, not watched
@@ -779,7 +778,7 @@ const TAG = /^\..+\.[0-9a-f]{12}\.(ts|js|mts|mjs)$/;
 /** The files a module imports by a relative path, resolved. */
 export function relativeImports(file: string, text = readFileSync(file, "utf8")): string[] {
   const out: string[] = [];
-  for (const m of text.matchAll(IMPORT)) out.push(resolve(dirname(file), m[3]));
+  for (const m of text.matchAll(IMPORT)) out.push(resolve(dirname(file), m[3]!));
   return out;
 }
 
@@ -825,7 +824,7 @@ export type ReloadResult = {
   /** reload: a service file; helper: a helper and the services that use it; unload. */
   kind: "reload" | "helper" | "unload";
   ok: boolean;
-  services: { id: string; ok: boolean; ms?: number; error?: string }[];
+  services: { id: string; ok: boolean; ms?: number; error?: string | undefined }[];
   error?: string;
   diagnostics?: { file?: string; line: number; col: number; message: string }[];
 };
@@ -905,7 +904,7 @@ export class Host {
       for (const i of this.instances.values()) void i.homeChanged();
     });
     bus.subscribe(`${root}/$runtime/+/status`, (m) =>
-      this.runtimes.set(m.topic.split("/")[2], m.text),
+      this.runtimes.set(m.topic.split("/")[2]!, m.text),
     );
     // after a reconnection: say again that our services take commands (a last will may have
     // been published while we were away)
@@ -1134,7 +1133,8 @@ export class Host {
 
   async loadFile(file: string) {
     const version = String(statSync(file).mtimeMs);
-    // A new path each time: Bun's module cache ignores query strings (Node's does not).
+    // A new path each time, not a query string: Node and Bun (since 1.5) would load the file again
+    // with another one, but not the helpers it imports.
     // The copy sits next to the file so its relative imports still resolve; its helpers are
     // imported from content-named copies (see copyOf).
     this.importing++;
@@ -1201,7 +1201,15 @@ export class Host {
   /** Reloads one service file (WATCH=check: only if it type-checks). */
   async reloadFile(file: string): Promise<ReloadResult> {
     const base = relative(this.dir || dirname(file), file);
-    const diagnostics = this.checkBeforeLoad ? await this.checkBeforeLoad(file) : null;
+    let diagnostics: ReloadResult["diagnostics"] | null = null;
+    try {
+      if (this.checkBeforeLoad) diagnostics = await this.checkBeforeLoad(file);
+    } catch (e: any) {
+      // the compiler crashed or took too long: that says nothing about the file, the next save asks again
+      const error = `could not be type-checked: ${e?.message || e}`;
+      log.error(`reload ${base}: not loaded (the previous version keeps running), it ${error}`);
+      return this.reported({ file: base, kind: "reload", ok: false, services: [], error });
+    }
     if (diagnostics?.length) {
       log.error(
         `reload ${base}: not loaded, it does not type-check (the previous version keeps running):\n${diagnostics
@@ -1254,7 +1262,9 @@ export class Host {
     for (const f of users) {
       const r = await this.reloadFile(f);
       services.push(
-        r.ok ? r.services[0] : { id: this.byFile.get(f) || basename(f), ok: false, error: r.error },
+        r.ok
+          ? r.services[0]!
+          : { id: this.byFile.get(f) || basename(f), ok: false, error: r.error },
       );
       if (r.diagnostics) diagnostics.push(...r.diagnostics);
     }
@@ -1270,7 +1280,10 @@ export class Host {
   }
 
   /** Loads every service file of a directory (concurrently). only/skip: service file names without extension. */
-  async loadDir(dir: string, opts: { only?: string[]; skip?: string[] } = {}) {
+  async loadDir(
+    dir: string,
+    opts: { only?: string[] | undefined; skip?: string[] | undefined } = {},
+  ) {
     this.dir = resolve(dir);
     cleanCopies(dir);
     const files = readdirSync(dir)
@@ -1330,7 +1343,7 @@ export class Host {
         file,
         setTimeout(() => {
           // one reload at a time: two saves in a row reload in order
-          chain = chain.then(async () => {
+          const work = async () => {
             if (action === "helper") {
               if (existsSync(file)) await this.reloadHelper(file);
               return;
@@ -1341,7 +1354,9 @@ export class Host {
               return;
             }
             await this.reloadFile(file);
-          });
+          };
+          // one that fails does not stop the ones after it
+          chain = chain.then(work).catch((e) => log.error(`reload ${base}:`, e));
         }, 150),
       );
     });
@@ -1387,7 +1402,7 @@ export function importError(e: any, copy: string, file: string): Error {
         .join("\n") + (errors.length > 3 ? `\n(${errors.length - 3} more)` : "");
   } else if (e instanceof SyntaxError || /SyntaxError/.test(e?.name || "")) {
     const m = /^(file:\/\/)?(\/.+?):(\d+)\n/.exec(String(e.stack || ""));
-    text = `${m ? where(m[1] ? fileURLToPath("file://" + m[2]) : m[2], +m[3]) : rel}: ${e.name}: ${fix(e.message)}`;
+    text = `${m ? where(m[1] ? fileURLToPath("file://" + m[2]) : m[2], +m[3]!) : rel}: ${e.name}: ${fix(e.message)}`;
   }
   if (text === null) {
     if (e && typeof e.message === "string") e.message = fix(e.message);
@@ -1401,5 +1416,5 @@ export function importError(e: any, copy: string, file: string): Error {
 const normRoute = (key: string) => {
   const m = /^\s*(\*|[A-Za-z]+)\s+(\/\S*)\s*$/.exec(key);
   if (!m) throw new Error(`route "${key}": write it as "METHOD /path", e.g. "POST /hooks/build"`);
-  return `${m[1] === "*" ? "*" : m[1].toUpperCase()} ${m[2]}`;
+  return `${m[1] === "*" ? "*" : m[1]!.toUpperCase()} ${m[2]}`;
 };

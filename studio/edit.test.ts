@@ -8,9 +8,9 @@ import { reflect } from "./reflect.ts";
 
 const FIX = new URL("./fixtures/", import.meta.url);
 const src = (name: string) => readFileSync(new URL(name, FIX), "utf8");
-const refused = (fn: () => any, re: RegExp) => {
+const refused = async (fn: () => Promise<unknown>, re: RegExp) => {
   try {
-    fn();
+    await fn();
   } catch (e: any) {
     assert.ok(e instanceof EditRefused, e.message);
     assert.match(e.message, re);
@@ -19,32 +19,37 @@ const refused = (fn: () => any, re: RegExp) => {
   assert.fail(`not refused (${re})`);
 };
 
-test("a default changes in place: one line, comments and the type cast kept", () => {
+test("a default changes in place: one line, comments and the type cast kept", async () => {
   const s = src("patterns.ts");
-  let r = edit("patterns.ts", s, {
+  let r = await edit("patterns.ts", s, {
     op: "setDefault",
     where: "store",
     field: "seconds",
     value: 300,
   });
   assert.equal(r.changedLines, 1);
-  assert.equal(r.model.store.seconds.value, 300);
+  assert.equal(r.model.store.seconds!.value, 300);
   assert.ok(r.src.includes("store: { seconds: 300, items: {} as Record<string, number> }"));
-  assert.match(r.notes[0], /config command/, "a store default only counts for a fresh install");
-  r = edit("patterns.ts", s, { op: "setDefault", where: "store", field: "items", value: { a: 1 } });
+  assert.match(r.notes[0]!, /config command/, "a store default only counts for a fresh install");
+  r = await edit("patterns.ts", s, {
+    op: "setDefault",
+    where: "store",
+    field: "items",
+    value: { a: 1 },
+  });
   assert.ok(r.src.includes("items: { a: 1 } as Record<string, number>"));
-  r = edit("patterns.ts", s, { op: "setField", field: "title", value: 'Patrones "nuevos"' });
+  r = await edit("patterns.ts", s, { op: "setField", field: "title", value: 'Patrones "nuevos"' });
   assert.equal(r.model.title, 'Patrones "nuevos"');
   assert.equal(r.src.split("\n").length, s.split("\n").length);
 });
 
-test("the arguments of a call written right in one handler can change; in a shared helper they cannot", () => {
+test("the arguments of a call written right in one handler can change; in a shared helper they cannot", async () => {
   const s = src("patterns.ts");
-  const m = reflect("patterns.ts", s);
+  const m = await reflect("patterns.ts", s);
   const lamp = m.handlers
     .find((h) => h.name === "lamp")!
     .fn!.effects.find((e) => e.kind === "call")!;
-  const r = edit("patterns.ts", s, {
+  const r = await edit("patterns.ts", s, {
     op: "setCallArgs",
     at: lamp.range[0],
     value: { state: "ON", brightness: 60 },
@@ -54,29 +59,29 @@ test("the arguments of a call written right in one handler can change; in a shar
   const inHelper = m.handlers
     .find((h) => h.label.includes("button"))!
     .fn!.effects.find((e) => e.kind === "call")!;
-  refused(
+  await refused(
     () =>
       edit("patterns.ts", s, { op: "setCallArgs", at: inHelper.range[0], value: { state: "OFF" } }),
     /lampFor/,
   );
-  refused(
+  await refused(
     () => edit("patterns.ts", s, { op: "setCallArgs", at: 3, value: {} }),
     /no ctx.call there/,
   );
 });
 
-test("what is not a literal in place is refused with the reason", () => {
+test("what is not a literal in place is refused with the reason", async () => {
   const odd = src("odd.ts");
-  refused(
+  await refused(
     () => edit("odd.ts", odd, { op: "setDefault", where: "store", field: "a", value: 5 }),
     /cannot be changed here/,
   );
-  refused(
+  await refused(
     () => edit("odd.ts", odd, { op: "setDefault", where: "state", field: "nope", value: 5 }),
     /not declared/,
   );
-  refused(() => edit("odd.ts", odd, { op: "setField", field: "doc", value: "x" }), /no doc/);
-  refused(
+  await refused(() => edit("odd.ts", odd, { op: "setField", field: "doc", value: "x" }), /no doc/);
+  await refused(
     () =>
       edit("odd.ts", "export default defineService({ id: ", {
         op: "setField",
@@ -85,7 +90,7 @@ test("what is not a literal in place is refused with the reason", () => {
       }),
     /does not parse/,
   );
-  refused(
+  await refused(
     () =>
       edit("patterns.ts", src("patterns.ts"), {
         op: "setDefault",
@@ -98,7 +103,7 @@ test("what is not a literal in place is refused with the reason", () => {
   assert.equal(toCode({ "a-b": [1, "x'"], c: null }, "'"), `{ "a-b": [1, 'x\\''], c: null }`);
 });
 
-test("a setting goes to the config command, live; without one, the studio says why", () => {
+test("a setting goes to the config command, live; without one, the studio says why", async () => {
   const meta = { id: "patterns", commands: { config: { args: { seconds: { type: "number" } } } } };
   assert.deepEqual(settingRoute(meta, { seconds: 30 }), {
     command: "config",
@@ -125,7 +130,7 @@ test("a setting goes to the config command, live; without one, the studio says w
   assert.match((settingRoute(tv, { host: "a", x: 1 }) as any).refused, /change them apart/);
 });
 
-test("a rule becomes an ordinary service that reads back as the rule", () => {
+test("a rule becomes an ordinary service that reads back as the rule", async () => {
   const code = ruleToCode({
     id: "jardin",
     title: "Jardín",
@@ -137,7 +142,7 @@ test("a rule becomes an ordinary service that reads back as the rule", () => {
       then: [{ call: "device/garden-light", command: "set", args: { state: "OFF" } }],
     },
   });
-  const m = reflect("jardin.ts", code);
+  const m = await reflect("jardin.ts", code);
   assert.deepEqual(m.errors, []);
   const h = m.handlers.find((x) => x.label.includes("doorbell"))!;
   const on = h.fn!.effects.find((e) => e.kind === "call")!;
@@ -145,6 +150,6 @@ test("a rule becomes an ordinary service that reads back as the rule", () => {
   assert.match(on.when.map((c) => c.label).join(" && "), /sun\.dark === true/);
   assert.ok(h.fn!.effects.some((e) => e.kind === "timer"));
   assert.ok(m.commands.config, "its settings are a command");
-  const t = reflect("nuevo.ts", templateCode("nuevo", "Nuevo"));
+  const t = await reflect("nuevo.ts", templateCode("nuevo", "Nuevo"));
   assert.deepEqual([t.errors, t.id, t.title], [[], "nuevo", "Nuevo"]);
 });

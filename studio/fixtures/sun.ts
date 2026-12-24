@@ -32,11 +32,11 @@ const L = (ctx: Ctx): Local => {
 export function compute(p: Place, margin: number, now = Date.now()) {
   const [y, m, d] = solarDate(now, p.longitude);
   const days = [-1, 0, 1, 2].map((k) => sunDay(y, m, d + k, p.latitude, p.longitude));
-  const today = days[1];
+  const today = days[1]!;
   const nights: { from: number; until: number }[] = [];
   for (let i = 0; i < 3; i++) {
-    const a = days[i],
-      b = days[i + 1];
+    const a = days[i]!,
+      b = days[i + 1]!;
     if (a.sunset !== null && b.sunrise !== null)
       nights.push({ from: a.sunset + margin, until: b.sunrise - margin });
   }

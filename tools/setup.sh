@@ -7,7 +7,7 @@
 # from github.com/oven-sh/bun, checked against its SHASUMS256.txt (needs curl and unzip).
 set -e
 cd "$(dirname "$0")/.."
-BUN_VERSION=1.4.5
+BUN_VERSION=1.5.0
 
 have() { [ -x "$1" ] && [ "$("$1" --version 2>/dev/null)" = "$BUN_VERSION" ]; }
 if have .tools/bun; then

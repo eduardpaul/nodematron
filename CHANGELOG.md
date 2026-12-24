@@ -33,6 +33,31 @@ has run in a house for a while.
   without a word, and the runtime is one client for the whole house. The compose example and the
   dev broker now set `max_queued_messages 100000`: add that line to a broker of your own.
 
+### TypeScript 7.1
+
+- **The studio and `WATCH=check` check a file through TypeScript's API** (`typescript/async`), new
+  in 7.1. The text is a layer over the disk: no hidden file appears next to the service, and the
+  errors come as data instead of as `tsc`'s text. The second TypeScript (5.9), kept as a fallback, is
+  gone.
+- **One parser.** The studio also reads the services' code with TypeScript (`studio/syntax.ts`);
+  `oxc-parser` is gone. The compiler that parses is a child process of ~25 MB that starts when the
+  studio is used and ends after 30 s without work. `reflect`, `edit` and `loadAll` answer promises.
+- **A file with a syntax error keeps its drawing**: the studio shows what could be read next to the
+  errors, instead of nothing. (A structured edit still refuses a file that does not parse.)
+- **Comments in the studio**: one of several `//` lines shows whole (it was the last line), and one
+  at the end of a line stays with that line instead of going to the next field.
+- **The framework type-checks under every strict option** (`exactOptionalPropertyTypes`,
+  `noUncheckedIndexedAccess`, `noImplicitAny`…), so a services directory can turn them on in its own
+  `tsconfig.json`: it checks the framework's source under its own options. A `tsconfig.json` from an
+  earlier starter keeps working. The starter's now has `"target": "es2025"` and
+  `verbatimModuleSyntax`, and no `moduleResolution` (`"module": "preserve"` implies it).
+- `Msg.props["x-id"]` is typed as always there, which it is.
+
+### Bun 1.5.0
+
+- The pinned Bun, in the images, `npm run setup` and CI (it was 1.4.5). An idle runtime takes ~10 %
+  less memory; the images are ~60 MB bigger, most of it Bun's own binary.
+
 ### Faster
 
 The same house (`bench/house.ts`: 40 devices, 30 automations) on 1.0.0 and on this version; the

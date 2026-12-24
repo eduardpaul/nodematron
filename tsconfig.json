@@ -1,15 +1,22 @@
 {
   "compilerOptions": {
-    "target": "es2023",
+    // how Bun and Node run these files: as they are, with the types stripped
+    "target": "es2025",
     "module": "nodenext",
-    "moduleResolution": "nodenext",
-    "allowImportingTsExtensions": true,
+    "types": ["node"],
     "noEmit": true,
-    "strict": true,
+    "allowImportingTsExtensions": true,
     "erasableSyntaxOnly": true,
-    "noImplicitAny": false,
-    "skipLibCheck": true,
-    "types": ["node"]
+    "verbatimModuleSyntax": true,
+    // everything strict: a services directory checks the framework's source under its own options,
+    // which may be as strict as these
+    // (no skipLibCheck: the generated test/services.d.ts is checked too)
+    "strict": true,
+    "exactOptionalPropertyTypes": true,
+    "noUncheckedIndexedAccess": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitOverride": true,
+    "noImplicitReturns": true
   },
-  "include": ["runtime", "integrations", "sim", "studio", "tools", "test"]
+  "include": ["runtime", "integrations", "sim", "studio", "tools", "test", "bench"]
 }

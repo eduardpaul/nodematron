@@ -1,17 +1,18 @@
 // Typechecks one service file (as it would be saved) against the runtime's API and the generated
 // types of every service (the services directory's services.d.ts, or TYPES_OUT), with the repo's TypeScript.
 //
-// TypeScript 7 (native) checks one file with everything it imports in ~0.2 s on the Pi, in a
-// child process that exits afterwards (peak ~100 MB there, nothing kept in the runtime). If it is
-// missing, TypeScript 5's tsc is used (~2.7 s). The text is written next to the real file as a
-// hidden file (.studio-check-…, ignored by the runtime's watcher and loader) so its relative
-// imports resolve exactly as the real file's do.
-import { spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+// It asks TypeScript's own API (typescript/async) for one program: the file with everything it
+// imports, ~0.2 s on the Pi. The compiler is a child process that exits after the check, so nothing
+// stays in memory with the runtime (peak ~100 MB there). The text is a layer over the disk, at the
+// real file's path: its imports resolve exactly as the real file's do, and nothing is written.
+// (typescript/sync does the same without promises, but it does not run on Bun: it reads the child's
+// pipe through Node's internals.)
+import type { ChildProcess } from "node:child_process";
+import { existsSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { realTimers } from "../runtime/fake-clock.ts"; // the kill timer runs on real time, also under a test's fake clock
+import type { API, Diagnostic as TsDiagnostic } from "typescript/async";
+import { realTimers } from "../runtime/fake-clock.ts"; // the timeout runs on real time, also under a test's fake clock
 
 export type Diagnostic = {
   line: number;
@@ -29,32 +30,34 @@ export type CheckResult = {
   tool: string;
   skipped?: string;
 };
+export type CheckOptions = {
+  timeoutMs?: number | undefined;
+  /** The generated types (default: those next to the file). */
+  types?: string | null | undefined;
+  /** The program's options: the services directory's tsconfig.json (default: the starter's). */
+  tsconfig?: string | undefined;
+};
 
 export const REPO = resolve(fileURLToPath(new URL("..", import.meta.url)));
 
-function compiler(): { cmd: string; args: string[]; tool: string } | null {
-  const native = join(
-    REPO,
-    "node_modules",
-    "@typescript",
-    `typescript-${process.platform}-${process.arch}`,
-    "lib",
-    process.platform === "win32" ? "tsc.exe" : "tsc",
-  );
-  if (existsSync(native)) return { cmd: native, args: [], tool: "tsc 7 (native)" };
-  const ts7 = join(REPO, "node_modules/typescript/bin/tsc");
+/** TS18003, "No inputs were found": the program is this one file, whatever the tsconfig includes. */
+const NO_INPUTS = 18003;
+
+/** TypeScript, or null where it is not installed (the slim image). */
+async function compiler() {
   try {
-    if (
-      JSON.parse(
-        readFileSync(join(REPO, "node_modules/typescript/package.json"), "utf8"),
-      ).version.startsWith("7")
-    )
-      return { cmd: process.execPath, args: [ts7], tool: "tsc 7" };
-  } catch {}
-  const ts5 = join(REPO, "node_modules/typescript5/bin/tsc");
-  if (existsSync(ts5)) return { cmd: process.execPath, args: [ts5], tool: "tsc 5" };
-  return null;
+    const [api, fs, { version }] = await Promise.all([
+      import("typescript/async"),
+      import("typescript/fs"),
+      import("typescript"),
+    ]);
+    return { ...api, ...fs, version };
+  } catch (e: any) {
+    if (e?.code === "ERR_MODULE_NOT_FOUND") return null;
+    throw e;
+  }
 }
+type Compiler = NonNullable<Awaited<ReturnType<typeof compiler>>>;
 
 /** The generated types the editor uses: TYPES_OUT, else the services directory's services.d.ts. */
 export function typesFile(dir?: string): string | null {
@@ -68,37 +71,21 @@ export function typesFile(dir?: string): string | null {
 
 let queue: Promise<unknown> = Promise.resolve();
 
-/** Checks `text` as if it were saved at `file`. One check at a time (memory on the Pi).
- * opts.types: the generated types (default: those next to the file); opts.tsconfig: the program's
- * options (the services directory's tsconfig.json; default: the repo's). */
+/** Checks `text` as if it were saved at `file`. One check at a time (memory on the Pi). */
 export function typecheck(
   file: string,
   text: string,
-  opts: { timeoutMs?: number; types?: string | null; tsconfig?: string } = {},
+  opts: CheckOptions = {},
 ): Promise<CheckResult> {
-  const run = queue.then(() =>
-    check(
-      file,
-      text,
-      opts.timeoutMs ?? 30000,
-      opts.types !== undefined ? opts.types : typesFile(dirname(file)),
-      opts.tsconfig,
-    ),
-  );
+  const run = queue.then(() => check(resolve(file), text, opts));
   queue = run.catch(() => {});
   return run;
 }
 
-async function check(
-  file: string,
-  text: string,
-  timeoutMs: number,
-  types: string | null,
-  tsconfig?: string,
-): Promise<CheckResult> {
+async function check(file: string, text: string, opts: CheckOptions): Promise<CheckResult> {
   const t0 = performance.now();
-  const tsc = compiler();
-  if (!tsc)
+  const ts = await compiler();
+  if (!ts)
     return {
       ok: true,
       diagnostics: [],
@@ -107,89 +94,112 @@ async function check(
       tool: "none",
       skipped: "no TypeScript compiler in node_modules",
     };
-  const id = randomBytes(4).toString("hex");
-  const tmp = join(dirname(file), `.studio-check-${id}-${basename(file)}`);
-  const cfgDir = join(REPO, ".run", "studio-tsc");
-  const cfg = join(cfgDir, `${id}.json`);
-  mkdirSync(cfgDir, { recursive: true });
-  writeFileSync(tmp, text);
-  writeFileSync(
-    cfg,
-    JSON.stringify({
-      extends: tsconfig ?? join(REPO, "tsconfig.json"),
-      compilerOptions: {
-        noEmit: true,
-        incremental: false,
-        typeRoots: [join(REPO, "node_modules/@types")],
-      },
-      files: [tmp, ...(types ? [types] : [])],
-      include: [],
-    }),
-  );
+  const types = opts.types === undefined ? typesFile(dirname(file)) : opts.types;
+  const api = new ts.API({ cwd: REPO });
+  let found: readonly TsDiagnostic[];
   try {
-    const out = await new Promise<{ code: number | null; stdout: string }>((res, rej) => {
-      const p = spawn(tsc.cmd, [...tsc.args, "-p", cfg, "--pretty", "false"], {
-        cwd: REPO,
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-      let stdout = "";
-      p.stdout.on("data", (d) => {
-        stdout += d;
-      });
-      p.stderr.on("data", (d) => {
-        stdout += d;
-      });
-      const kill = realTimers.setTimeout(() => {
-        p.kill("SIGKILL");
-        rej(new Error(`typecheck took more than ${timeoutMs / 1000} s`));
-      }, timeoutMs);
-      p.on("error", (e) => {
-        realTimers.clearTimeout(kill);
-        rej(e);
-      });
-      p.on("close", (code) => {
-        realTimers.clearTimeout(kill);
-        res({ code, stdout });
-      });
-    });
-    const mine: Diagnostic[] = [],
-      others: Diagnostic[] = [];
-    const tmpBase = basename(tmp);
-    let last: Diagnostic | null = null;
-    for (const line of out.stdout.split("\n")) {
-      const m = /^(.*)\((\d+),(\d+)\): (error|warning) TS(\d+): (.*)$/.exec(line);
-      if (m) {
-        const d: Diagnostic = {
-          line: +m[2],
-          col: +m[3],
-          severity: m[4] as any,
-          code: +m[5],
-          message: m[6].replaceAll(tmpBase, basename(file)),
-        };
-        if (basename(m[1]) === tmpBase) mine.push(d);
-        else {
-          d.file = m[1];
-          others.push(d);
-        }
-        last = d;
-      } else if (last && /^\s+\S/.test(line))
-        last.message += "\n" + line.trim().replaceAll(tmpBase, basename(file));
-      else if (line.trim() && !last)
-        others.push({ line: 0, col: 0, code: 0, severity: "error", message: line.trim() });
-    }
-    return {
-      ok: !mine.some((d) => d.severity === "error"),
-      diagnostics: mine,
-      others: others.slice(0, 5),
-      ms: Math.round(performance.now() - t0),
-      tool: tsc.tool,
-    };
+    found = await within(
+      opts.timeoutMs ?? 30000,
+      diagnose(ts, api, file, text, types ? [resolve(types)] : [], opts.tsconfig),
+      "typecheck",
+    );
   } finally {
-    try {
-      unlinkSync(tmp);
-    } catch {}
-    try {
-      unlinkSync(cfg);
-    } catch {}
+    endCompiler(api);
+  }
+  const mine: Diagnostic[] = [],
+    others: Diagnostic[] = [];
+  for (const d of found) {
+    const at: Diagnostic = {
+      line: d.startPosition ? d.startPosition.line + 1 : 0,
+      col: d.startPosition ? d.startPosition.character + 1 : 0,
+      severity: d.category === ts.DiagnosticCategory.Warning ? "warning" : "error",
+      code: d.code,
+      message: ts
+        .flattenDiagnosticMessage(d, "\n")
+        .split("\n")
+        .map((l) => l.trim())
+        .join("\n"),
+    };
+    if (!d.fileName) others.push(at);
+    else if (resolve(d.fileName) === file) mine.push(at);
+    else others.push({ ...at, file: relative(REPO, d.fileName) });
+  }
+  return {
+    ok: !mine.some((d) => d.severity === "error"),
+    diagnostics: mine,
+    others: others.slice(0, 5),
+    ms: Math.round(performance.now() - t0),
+    tool: `tsc ${ts.version}`,
+  };
+}
+
+/** What `tsc` would report, in its order: types are looked at only when everything parses. */
+async function diagnose(
+  ts: Compiler,
+  api: API,
+  file: string,
+  text: string,
+  types: string[],
+  tsconfig: string | undefined,
+): Promise<readonly TsDiagnostic[]> {
+  // without a tsconfig.json of its own, the starter's: the repo's is as strict as the framework,
+  // and takes a file for CommonJS when its package.json has no "type"
+  const config = await api.parseConfigFile(
+    tsconfig ? resolve(tsconfig) : join(REPO, "starter", "tsconfig.json"),
+  );
+  const snapshot = await api.createSnapshot({
+    fileSystem: ts.createFileSystemLayer([[file, text]]),
+    createPrograms: [
+      {
+        rootFiles: [file, ...types],
+        compilerOptions: {
+          ...config.options,
+          // a style nobody asked for there: Bun runs `import { SomeType }` as it is
+          ...(tsconfig ? {} : { verbatimModuleSyntax: false }),
+          noEmit: true,
+          incremental: false,
+          skipLibCheck: true, // Node's and the libraries' own types: not this file's, and slow
+          typeRoots: [join(REPO, "node_modules/@types")],
+        },
+      },
+    ],
+  });
+  const [program] = snapshot.operation.createdPrograms;
+  const configErrors = config.errors.filter((d) => d.code !== NO_INPUTS);
+  const syntactic = await program.getSyntacticDiagnostics();
+  if (syntactic.length) return [...configErrors, ...syntactic];
+  const rest = await Promise.all([
+    program.getProgramDiagnostics(),
+    program.getGlobalDiagnostics(),
+    program.getSemanticDiagnostics(),
+  ]);
+  return [...configErrors, ...rest.flat()];
+}
+
+/** Ends a compiler's process at once, also one that hangs or is in the middle of something.
+ * API.close() is not enough: it first asks the compiler to forget its snapshots and waits for the
+ * answer, and then only closes its stdin. Closing its client refuses what still waits. */
+export function endCompiler(api: API): void {
+  const { client } = api as unknown as {
+    client: { process?: ChildProcess; close(): Promise<void> };
+  };
+  const child = client.process; // before close(), which forgets it
+  client.close().catch(() => {});
+  child?.kill("SIGKILL"); // it only reads: nothing is left half written
+}
+
+/** The work's result, or an error that says what took too long. */
+export async function within<T>(ms: number, work: Promise<T>, what: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = realTimers.setTimeout(
+      () => reject(new Error(`${what} took more than ${ms / 1000} s`)),
+      ms,
+    );
+  });
+  try {
+    return await Promise.race([work, late]);
+  } finally {
+    realTimers.clearTimeout(timer);
   }
 }

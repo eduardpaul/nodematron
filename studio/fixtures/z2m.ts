@@ -2,7 +2,7 @@
 // state mirrored from zigbee2mqtt/<name>, its availability, and a typed "set" command built
 // from what the device exposes (only what it can actually be set to). The state's types come
 // from the exposes too, so other services get them typed.
-import { type ArgSpec, defineService, type ServiceSpec } from "../../runtime/host.ts";
+import { type ArgSpec, defineService, type Msg, type ServiceSpec } from "../../runtime/host.ts";
 import { exposedState } from "../../runtime/schema.ts";
 
 function settable(exposes: any[], out: Record<string, ArgSpec> = {}): Record<string, ArgSpec> {
@@ -108,10 +108,10 @@ function deviceSpec(d: any): ServiceSpec {
         : {}),
     },
     setup(ctx) {
-      ctx.on(`mqtt:zigbee2mqtt/${name}`, (m) => {
+      ctx.on(`mqtt:zigbee2mqtt/${name}`, (m: Msg) => {
         if (m.payload && typeof m.payload === "object") ctx.setState(m.payload);
       });
-      ctx.on(`mqtt:zigbee2mqtt/${name}/availability`, (m) =>
+      ctx.on(`mqtt:zigbee2mqtt/${name}/availability`, (m: Msg) =>
         ctx.setState({ available: m.payload?.state === "online" }),
       );
     },

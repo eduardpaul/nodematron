@@ -43,8 +43,8 @@ test("why follows the causes back from a state to the command that set it; witho
   await t.start(porch);
   await t.call("porch", "on");
   const why: string[] = await t.call("trace", "why", { service: "porch" });
-  assert.match(why[0], /^home\/porch\/state {2}\{"on":true\} {2}\(0\.0 s ago, by porch\)$/);
-  assert.match(why[1], /^home\/porch\/cmd\/on /);
+  assert.match(why[0]!, /^home\/porch\/state {2}\{"on":true\} {2}\(0\.0 s ago, by porch\)$/);
+  assert.match(why[1]!, /^home\/porch\/cmd\/on /);
   assert.equal(t.state("trace").durable, false);
   assert.deepEqual(await t.call("trace", "why", { service: "nobody" }), []);
   await assert.rejects(t.call("trace", "why", {}), /give a service or a topic/);
@@ -64,7 +64,7 @@ test("with a data directory the trace outlives a crash: days later, what a durab
   await t.restart({ downFor: "2d" }); // the timer is overdue: it fires once the runtime is back
   assert.equal(t.state("porch").on, false);
   const why: string[] = await t.call("trace", "why", { service: "porch" });
-  assert.match(why[0], /^home\/porch\/state {2}\{"on":false\}/);
+  assert.match(why[0]!, /^home\/porch\/state {2}\{"on":false\}/);
   assert.match(
     why.at(-1) as string,
     /^home\/porch\/cmd\/on {2}\{"minutes":2880\} {2}\(2026-12-08 \d\d:00:00\.\d{3}/,
@@ -88,8 +88,8 @@ test("why at a past time says how it was then; query answers a span of time, acr
   await t.restart({ downFor: "10s" });
   assert.equal(t.state("porch").on, false);
   const then: string[] = await t.call("trace", "why", { service: "porch", at: iso(-90 * 60e3) });
-  assert.match(then[0], /^home\/porch\/state {2}\{"on":true\} {2}\(2026-12-08 /);
-  assert.match(then[1], /^home\/porch\/cmd\/on /);
+  assert.match(then[0]!, /^home\/porch\/state {2}\{"on":true\} {2}\(2026-12-08 /);
+  assert.match(then[1]!, /^home\/porch\/cmd\/on /);
   const before: string[] = await t.call("trace", "why", { service: "porch", at: iso(-3 * 3600e3) });
   assert.deepEqual(before, [], "before it was first traced");
 
@@ -133,9 +133,9 @@ test("a device's report right after an order to it is taken as its answer, and s
   await t.advance(400);
   await t.publish("zigbee2mqtt/porch-light", { state: "ON" });
   const why: string[] = await t.call("trace", "why", { topic: "zigbee2mqtt/porch-light" });
-  assert.match(why[0], /^zigbee2mqtt\/porch-light {2}\{"state":"ON"\}.*taken as the answer/);
-  assert.match(why[1], /^zigbee2mqtt\/porch-light\/set {2}\{"state":"ON"\}.*by porch\)$/);
-  assert.match(why[2], /^home\/porch\/cmd\/on /);
+  assert.match(why[0]!, /^zigbee2mqtt\/porch-light {2}\{"state":"ON"\}.*taken as the answer/);
+  assert.match(why[1]!, /^zigbee2mqtt\/porch-light\/set {2}\{"state":"ON"\}.*by porch\)$/);
+  assert.match(why[2]!, /^home\/porch\/cmd\/on /);
   await t.advance("30s");
   await t.publish("zigbee2mqtt/porch-light", { state: "OFF" }); // the wall switch
   assert.equal((await t.call("trace", "why", { topic: "zigbee2mqtt/porch-light" })).length, 1);
@@ -183,7 +183,7 @@ test("a dry run writes nothing; a clean stop writes what is left; old hours go b
   await t.advance("1h");
   const names = [...files.all.keys()].map((k) => k.slice(DIR.length + 1)).sort();
   assert.ok(names.length >= 1 && names.every((n) => n >= "2026-12-10T21"), names.join(" "));
-  assert.equal(t.state("trace").since?.slice(0, 13), names[0].slice(0, 13));
+  assert.equal(t.state("trace").since?.slice(0, 13), names[0]!.slice(0, 13));
   assert.ok(t.state("trace").bytes > 0);
 });
 
@@ -212,7 +212,7 @@ test("a long journal is read back from the end: the newest of a span and a topic
   assert.ok(reads <= 4, `the newest hours only (${reads} of ${files.all.size} files read)`);
   reads = 0;
   const why: string[] = await t.call("trace", "why", { topic: "zigbee2mqtt/meter" });
-  assert.match(why[0], /^zigbee2mqtt\/meter {2}\{"i":29\}/);
+  assert.match(why[0]!, /^zigbee2mqtt\/meter {2}\{"i":29\}/);
   assert.ok(reads <= 3, `back from the end until it is found (${reads} files read)`);
   assert.deepEqual(await t.call("trace", "why", { topic: "zigbee2mqtt/nobody" }), []);
 });
@@ -311,5 +311,5 @@ test("a retained message made while the trace was not listening is written when 
     service: "porch",
     at: new Date(madeAt + 5000).toISOString(),
   });
-  assert.match(then[0], /^home\/porch\/state {2}\{"on":true\}/, "how it was before the trace ran");
+  assert.match(then[0]!, /^home\/porch\/state {2}\{"on":true\}/, "how it was before the trace ran");
 });

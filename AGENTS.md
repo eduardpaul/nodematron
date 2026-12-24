@@ -29,7 +29,7 @@ values (addresses, chat ids) in `integrations/` or `starter/`: they are settings
 ## Loop
 
 ```sh
-npm run setup                              # once: Bun 1.4.5 in .tools/, node_modules/, services/
+npm run setup                              # once: Bun 1.5.0 in .tools/, node_modules/, services/
 npm test                                   # every test, in memory (filter: npm test -- sun)
 npm run fix                                # format, lint and sort imports (Biome); CI runs lint
 npm run typecheck                          # the framework and the starter

@@ -11,13 +11,6 @@ const SHORT: Record<string, string> = {
   "@yearly": "0 0 1 1 *",
   "@annually": "0 0 1 1 *",
 };
-const RANGES: [number, number][] = [
-  [0, 59],
-  [0, 23],
-  [1, 31],
-  [1, 12],
-  [0, 7],
-];
 
 export type Cron = {
   minute: Set<number>;
@@ -33,23 +26,21 @@ export type Cron = {
 export function parseCron(text: string): Cron {
   const expr = SHORT[text.trim()] || text.trim();
   const parts = expr.split(/\s+/);
-  if (parts.length !== 5)
+  const [minute, hour, dom, month, dow] = parts;
+  if (!minute || !hour || !dom || !month || !dow || parts.length !== 5)
     throw new Error(`cron "${text}": expected 5 fields (minute hour day month weekday)`);
-  const sets = parts.map((p, i) => field(p, RANGES[i], text));
-  if (sets[4].has(7)) {
-    sets[4].delete(7);
-    sets[4].add(0);
-  }
-  return {
-    minute: sets[0],
-    hour: sets[1],
-    dom: sets[2],
-    month: sets[3],
-    dow: sets[4],
-    domAny: parts[2] === "*",
-    dowAny: parts[4] === "*",
+  const cron: Cron = {
+    minute: field(minute, [0, 59], text),
+    hour: field(hour, [0, 23], text),
+    dom: field(dom, [1, 31], text),
+    month: field(month, [1, 12], text),
+    dow: field(dow, [0, 7], text),
+    domAny: dom === "*",
+    dowAny: dow === "*",
     text,
   };
+  if (cron.dow.delete(7)) cron.dow.add(0);
+  return cron;
 }
 
 function field(p: string, [lo, hi]: [number, number], text: string): Set<number> {
@@ -57,7 +48,7 @@ function field(p: string, [lo, hi]: [number, number], text: string): Set<number>
   for (const item of p.split(",")) {
     const m = /^(\*|\d+)(?:-(\d+))?(?:\/(\d+))?$/.exec(item);
     if (!m) throw new Error(`cron "${text}": cannot read "${item}"`);
-    const a = m[1] === "*" ? lo : +m[1],
+    const a = m[1] === "*" ? lo : +m[1]!,
       b = m[1] === "*" ? hi : m[2] !== undefined ? +m[2] : m[3] ? hi : a,
       step = m[3] ? +m[3] : 1;
     if (a < lo || b > hi || a > b || step < 1)
